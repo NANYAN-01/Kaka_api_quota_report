@@ -1,0 +1,17 @@
+# Generated reports and logs (local output, not source)
+report/
+
+# Python
+__pycache__/
+*.pyc
+
+# Editor / OS
+.vscode/
+Thumbs.db
+Desktop.ini
+
+# Secrets - never commit
+*.env
+*.key
+*.pem
+credentials*
