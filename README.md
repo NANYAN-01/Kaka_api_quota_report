@@ -24,6 +24,9 @@ website), and writes a daily CSV report.
 
 Double-click `run_report.bat`. That's it.
 
+You can also double-click `quota_report.ps1` directly — it pauses before
+exiting so the window stays readable.
+
 - If the token is still valid, the report is generated immediately.
 - If the token expired, the script opens the authorization page in your
   browser automatically; confirm or scan there and the script continues
