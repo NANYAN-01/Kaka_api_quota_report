@@ -31,13 +31,13 @@ function Invoke-Qianwen([string[]]$qArgs) {
     }
 }
 
-# End the script: keep the console window open when double-clicked
-# directly in Explorer (no launcher env var set), then exit.
+# End the script. On success, exit immediately (window closes at once).
+# On failure, keep the console readable when double-clicked directly in
+# Explorer; when launched by run_report.bat, the launcher handles pause.
 function Complete-Run([int]$code) {
-    if ($env:QUOTA_REPORT_LAUNCHER -ne 'bat') {
+    if ($code -ne 0 -and $env:QUOTA_REPORT_LAUNCHER -ne 'bat') {
         Write-Host ''
-        if ($code -eq 0) { Write-Host 'Done.' }
-        else { Write-Host "Exit code: $code" }
+        Write-Host "Exit code: $code"
         [void](Read-Host 'Press Enter to exit')
     }
     exit $code
