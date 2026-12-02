@@ -1,0 +1,112 @@
+# channel_volcengine.ps1 - Volcengine ARK (arkcli) quota rows.
+# Data source: arkcli usage balance --type free-quota (per-model free packs),
+#              arkcli models list (catalog join for callable model ids).
+
+function Test-VolcengineCli {
+    return [bool](Get-Command 'arkcli' -ErrorAction SilentlyContinue)
+}
+
+# Fetch one arkcli JSON payload and classify failures:
+# auth (needs `arkcli auth login volc-sso`) vs fetch/parse.
+function Get-VolcJson([string[]]$CliArgs) {
+    if (-not (Test-VolcengineCli)) {
+        throw [QuotaChannelException]::new('volcengine', 'fetch',
+            'install arkcli (@volcengine/ark-cli)', 'arkcli not found in PATH')
+    }
+    $r = Invoke-Native 'arkcli' $CliArgs
+    # arkcli writes failures as JSON on stderr and successes on stdout.
+    $j = ConvertFrom-MixedJson $r.Output
+    if (-not $j) { $j = ConvertFrom-MixedJson $r.Error }
+    if (-not $j) {
+        $snippet = ($r.Output + $r.Error).Trim()
+        if ($snippet.Length -gt 200) { $snippet = $snippet.Substring(0, 200) }
+        if ($r.ExitCode -ne 0) {
+            throw [QuotaChannelException]::new('volcengine', 'fetch', 'run: arkcli doctor',
+                "arkcli $($CliArgs -join ' ') exited $($r.ExitCode): $snippet")
+        }
+        throw [QuotaChannelException]::new('volcengine', 'parse', 'run: arkcli doctor',
+            "cannot parse arkcli JSON output: $snippet")
+    }
+    $hasErr = $j.PSObject.Properties['ok'] -and $j.ok -eq $false
+    if ($hasErr) {
+        $msg = [string]$j.error.message
+        $stage = 'fetch'; $remedy = 'run: arkcli doctor'
+        if ($msg -match 'auth login|refresh_token|STS|token|unauthorized|AuthFailure|credential|未登录|鉴权|登录') {
+            $stage = 'auth'
+            if ($msg -match 'volc-sso') { $remedy = 'arkcli auth login volc-sso' }
+            else { $remedy = 'arkcli auth login volc-sso  (or the login command printed by arkcli)' }
+        }
+        throw [QuotaChannelException]::new('volcengine', $stage, $remedy, $msg)
+    }
+    return $j
+}
+
+function Test-VolcengineAuthInfo {
+    if (-not (Test-VolcengineCli)) {
+        return [pscustomobject]@{ ok = $false; detail = 'arkcli not found in PATH'
+            remedy = 'install @volcengine/ark-cli' }
+    }
+    try {
+        $null = Get-VolcJson @('usage', 'balance', '--type', 'free-quota', '--page-size', '1', '--format', 'json')
+        return [pscustomobject]@{ ok = $true; detail = 'authenticated'; remedy = '' }
+    } catch [QuotaChannelException] {
+        return [pscustomobject]@{ ok = $false; detail = $_.Exception.Message; remedy = $_.Exception.Remedy }
+    } catch {
+        return [pscustomobject]@{ ok = $false; detail = "$_"; remedy = 'run: arkcli doctor' }
+    }
+}
+
+function Get-VolcengineRows {
+    $free = Get-VolcJson @('usage', 'balance', '--type', 'free-quota', '--page-all', '--format', 'json')
+    $synced = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+
+    # Catalog join is best-effort: callable ids are nice-to-have, not worth
+    # failing the whole channel if `arkcli models list` hiccups.
+    $callableByName = @{}
+    try {
+        $cat = Get-VolcJson @('models', 'list', '--page-all', '--format', 'json')
+        foreach ($c in @($cat.items)) {
+            if ($c.name -and $c.callable_model_id -and -not $callableByName.ContainsKey($c.name)) {
+                $callableByName[$c.name] = $c.callable_model_id
+            }
+        }
+    } catch {
+        Write-QuotaLog "volcengine: models catalog join skipped: $_"
+    }
+
+    $items = @()
+    if ($free.PSObject.Properties['items']) { $items = @($free.items) }
+
+    $rows = @()
+    foreach ($it in $items) {
+        $packs = @()
+        if ($it.PSObject.Properties['resource_packs'] -and $it.resource_packs) { $packs = @($it.resource_packs) }
+        if ($packs.Count -eq 0 -and $it.PSObject.Properties['free_usage'] -and $it.free_usage) {
+            $packs = @($it.free_usage)
+        }
+        $total = 0L; $used = 0L; $rem = 0L; $sync = ''
+        foreach ($p in $packs) {
+            if ($null -ne $p.total)      { $total += [long]$p.total }
+            if ($null -ne $p.consumed)   { $used  += [long]$p.consumed }
+            if ($null -ne $p.remaining)  { $rem   += [long]$p.remaining }
+            if ($p.sync_time)            { $sync  = [string]$p.sync_time }
+        }
+        if ($packs.Count -eq 0) { continue }  # no free pack on this model
+
+        $state = 'unavailable'
+        if ($rem -le 0 -and $total -gt 0) { $state = 'exhausted' }
+        elseif ($it.state -eq 'Available') { $state = 'active' }
+
+        $name = [string]$it.model
+        $callable = ''
+        if ($callableByName.ContainsKey($name)) { $callable = $callableByName[$name] }
+
+        $rows += New-QuotaRow -Channel 'volcengine' -ModelId $name `
+            -DisplayName ([string]$it.display_name) -Vendor ([string]$it.vendor) `
+            -State $state -Unit 'tokens' -Total $total -Used $used -Remaining $rem `
+            -CallableId $callable -SyncedAt $sync
+    }
+    # synced_at falls back to fetch time when the API sent no per-pack sync time.
+    foreach ($r in $rows) { if (-not $r.synced_at) { $r.synced_at = $synced } }
+    return , @($rows)
+}

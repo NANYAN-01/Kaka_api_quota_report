@@ -1,4 +1,25 @@
-# QianWen Free Quota Daily Report
+# Free Quota Tools (QianWen / Tencent / Volcengine)
+
+## Unified CLI (start here)
+
+`quota.ps1` queries free model quota across all three platforms with one
+command, one schema and one exit-code contract (human table by default,
+`--json` for agents):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File quota.ps1 summary        # one-screen overview
+powershell -ExecutionPolicy Bypass -File quota.ps1 list --json    # per-model rows (agent-friendly)
+powershell -ExecutionPolicy Bypass -File quota.ps1 channels       # CLI/login health check (read-only)
+```
+
+Docs: [`README_quota_zh.md`](README_quota_zh.md) (Chinese) ·
+Agent skill: [`skills/quota/SKILL.md`](skills/quota/SKILL.md)
+
+Read-only: it never claims quota, buys plans or changes credentials.
+
+---
+
+# QianWen Free Quota Daily Report (legacy single-channel script)
 
 A small PowerShell tool that pulls the QianWen model list via the `qianwen` CLI,
 keeps only models with a **valid** free quota (same count as the official
@@ -8,7 +29,7 @@ website), and writes a daily CSV report.
 
 | File | Purpose |
 |------|---------|
-| `run_report.bat` | Double-click launcher (pure ASCII, no encoding issues) |
+| `run_bailian_report.bat` | Double-click launcher (pure ASCII, no encoding issues) |
 | `quota_report.ps1` | Main script: auth check, data fetch, CSV generation |
 | `report/quota_report_YYYY-MM-DD.csv` | Daily CSV report (UTF-8 with BOM, opens cleanly in Excel) |
 | `report/run.log` | Run log with timestamps |

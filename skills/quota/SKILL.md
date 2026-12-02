@@ -1,0 +1,124 @@
+---
+name: quota
+description: 统一查询三家云平台的免费模型额度（阿里百炼/千问、腾讯 TokenHub、火山方舟 ARK）。当用户问"我还有哪些免费模型额度"、"哪家额度快用完了"、"可以领哪些免费模型"、"额度汇总/体检"时使用。只读，不领取、不购买、不修改任何配置。支持 JSON 输出与结构化退出码，适合 Agent 调用。
+---
+
+# quota — 三渠道免费额度统一查询
+
+一次调用拿到三个平台的免费额度明细，字段统一、状态统一、可横向对比。
+
+## 命令
+
+入口（绝对路径，任何工作目录下都可直接调用）：
+
+```
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 <command> [options]
+```
+
+| 命令 | 用途 | 典型场景 |
+|---|---|---|
+| `summary` | 每渠道行数/状态分布/额度合计/最紧张模型 | **最常用**，一屏回答"我还有多少额度" |
+| `list` | 统一 Schema 的逐模型明细 | 要具体模型列表时 |
+| `channels` | CLI 是否安装、是否登录（纯只读） | 报错"查不了"时先跑这个定位 |
+| `help` | 自解释帮助 | — |
+
+## 选项
+
+- `--channel <c>`：`tencent` / `volcengine` / `bailian` / `all`（默认 `all`）。别名：`ark`→volcengine、`qianwen|qw`→bailian、`thcli|tc`→tencent
+- `--state <s>`：`claimable | active | exhausted | expired | unavailable`，逗号分隔可多选
+- `--limit <n>`：排序后取前 n 行
+- `--json`：输出 JSON 信封（**Agent 请始终带这个**）
+- `--offline`：读上次实时运行的快照 `report/quota_snapshot.json`（不联网，毫秒级）
+- `--out <path>`：把结果以 **UTF-8 无 BOM** 写入文件，stdout 只回显文件路径
+
+## 编码契约（PowerShell 消费者必读）
+
+CLI 的 stdout 字节流是 **UTF-8**。用 PowerShell 管道捕获时，父会话按自己的
+`[Console]::OutputEncoding` 解码（中文 Windows 默认 GBK），CJK 会变乱码、甚至吃掉引号导致 JSON 解析失败。
+
+三种安全用法（任选其一）：
+
+```powershell
+# A. 最省心：--out 落盘，完全绕开控制台解码（推荐）
+powershell -File quota.ps1 summary --json --out report\last.json
+$j = [IO.File]::ReadAllText('report\last.json', [Text.Encoding]::UTF8) | ConvertFrom-Json
+
+# B. 捕获管道前先设 UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$j = (powershell -File quota.ps1 summary --json) -join "`n" | ConvertFrom-Json
+
+# C. 非 PowerShell（Node/Python/Agent 运行时）：直接读 stdout 原始字节按 UTF-8 解码即可，无此问题
+```
+
+## 退出码契约
+
+| code | 含义 | Agent 应当 |
+|---|---|---|
+| 0 | 成功 | 正常解析 |
+| 1 | 有渠道失败（部分数据 + `errors[]`） | 读 `errors[].remedy`，把修复命令转告用户，不要自动执行 |
+| 2 | 无匹配数据 | 回答"没有符合该筛选的数据" |
+| 3 | 用法/运行时错误 | 检查参数或看 stderr |
+
+## JSON 信封
+
+```json
+{
+  "generated_at": "2026-11-28T11:53:05+08:00",
+  "offline": false,
+  "channels": ["bailian", "tencent", "volcengine"],
+  "errors": [ { "channel": "volcengine", "stage": "auth",
+                "remedy": "arkcli auth login volc-sso", "message": "..." } ],
+  "item_count": 206,
+  "items": [ { "channel": "volcengine", "model_id": "doubao-seed-2-0-lite",
+               "display_name": "Doubao-Seed-2.0-lite", "vendor": "字节跳动",
+               "state": "active", "unit": "tokens",
+               "total": 500000, "used": 15638, "remaining": 484362,
+               "expire_at": "", "callable_id": "doubao-seed-2-0-lite-260428",
+               "synced_at": "2026-10-28T11:46:51+08:00" } ]
+}
+```
+
+`summary` 的信封把 `items` 换成 `summary[]`（每渠道 `states` 计数、`quota_by_unit` 合计、`claimable` 列表、`tightest` 前三紧张模型）。
+
+## state 统一口径
+
+三平台原始状态词全部映射为 5 个标准状态：
+
+- `claimable` 有免费额度可领但**尚未领取**（腾讯 `FreeTrialAvailable && !FreeTrialClaimed`）
+- `active` 已生效、有剩余额度
+- `exhausted` 额度用尽
+- `expired` 已过有效期
+- `unavailable` 模型已下线/不可调用
+
+排序固定按紧迫度：claimable → active → exhausted → expired → unavailable。
+
+## 安全边界（重要）
+
+**本 CLI 纯只读**，只调用各平台的查询类命令（`thcli endpoint list` / `arkcli usage balance` / `qianwen models list`）。
+
+**绝不**代跑：领取免费额度、购买/续费套餐、创建或删除 API Key、启停接入点等写操作。需要写操作时，把原生命令文本输出给用户，让用户自己执行。
+
+## 典型调用
+
+```
+# 一屏看三家还剩多少
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --json
+
+# 只看腾讯可领取的
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 list --channel tencent --state claimable --json
+
+# PowerShell 下最稳的取数方式（--out 绕开控制台编码，stdout 只回路径）
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --json --out %TEMP%\quota_last.json
+
+# 快速回答（不联网，读快照）
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --offline --json
+
+# 排查为什么某渠道查不到
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 channels --json
+```
+
+## 依赖与失败处理
+
+- 三个底层 CLI 需在 PATH：`qianwen`、`thcli`、`arkcli`
+- 渠道级失败不会中断整体：`errors[]` 里给出 `stage`（auth/fetch/parse）和 `remedy`（可直接转告用户的修复命令）
+- 仅输出到 stdout 的是数据/JSON；诊断信息走 stderr，不会污染 JSON 解析
