@@ -1,161 +1,179 @@
 # 统一额度查询 CLI（quota.ps1）
 
 一个入口，查三个平台的免费模型额度：**阿里百炼/千问（bailian）**、**腾讯 TokenHub（tencent）**、**火山方舟（volcengine）**。
-字段统一、状态统一、可横向对比——既给人看（表格），也给 Agent 用（JSON + 退出码）。
+字段统一、单位统一、状态统一，既能给人看（表格），也能给 Agent 用（JSON + 退出码）。
 
-> 纯只读。不领取额度、不购买套餐、不改任何配置。
-> 需要写操作时只把命令打印给你，由你自己执行。
+> 纯只读：不领取额度、不购买套餐、不改任何配置。需要写操作时只打印命令，由你自己执行。
+> 当前版本：CLI `2.0.0`，快照 `schema_version: 2`（`quota.ps1 version` 可查）。
 
 ## 快速开始
 
 ```powershell
-# 一屏看三家还剩多少额度
-powershell -ExecutionPolicy Bypass -File quota.ps1 summary
-
-# 逐模型明细
-powershell -ExecutionPolicy Bypass -File quota.ps1 list
-
-# 体检：CLI 装没装、登录没登录
-powershell -ExecutionPolicy Bypass -File quota.ps1 channels
-
-# 帮助
-powershell -ExecutionPolicy Bypass -File quota.ps1 help
+powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 summary
+powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 list
+powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 channels
+powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 export --state active
 ```
 
-Windows 上也可以直接双击 / 命令行跑 `run_quota.bat summary`。
+也可以双击 / 命令行跑 `run_quota.bat summary`（原样透传参数）。
 
 ## 命令
 
 | 命令 | 输出 |
 |---|---|
-| `summary` | 每渠道：行数、状态分布、按单位的额度合计（used/total/remaining）、可领取模型、最紧张的 3 个模型 |
-| `list` | 统一 Schema 的逐模型明细（默认按紧迫度排序：claimable → active → exhausted → expired → unavailable，剩余额度升序） |
+| `summary` | 每渠道：行数、状态分布、按**归一化单位**的额度合计、可领取模型、最紧张的 3 个模型 |
+| `list` | 统一 Schema 的逐模型明细（claimable → active → exhausted → expired → unavailable，剩余升序） |
 | `channels` | 三渠道体检：CLI 路径、是否登录、失败时的修复命令 |
-| `help` | 帮助 |
+| `export` | 把筛选后的行写成 CSV（UTF-8 带 BOM，Excel 直接打开） |
+| `version` | CLI 版本 + 快照 schema 版本 |
+| `help` | 参数与渠道别名 |
 
 ## 选项
 
 | 选项 | 说明 |
 |---|---|
-| `--channel <c>` | `tencent` / `volcengine` / `bailian` / `all`（默认 `all`）。别名：`ark`→volcengine、`qianwen`/`qw`→bailian、`thcli`/`tc`→tencent |
+| `--channel <c>` | `bailian` / `tencent` / `volcengine` / `all`（默认 `all`）。别名：`qianwen`/`qw`→bailian、`thcli`/`tc`→tencent、`ark`/`volc`→volcengine |
 | `--state <s>` | `claimable` `active` `exhausted` `expired` `unavailable`，逗号分隔可多选 |
-| `--limit <n>` | 排序后取前 n 行 |
-| `--json` | 输出 JSON 信封到 stdout（Agent 用） |
-| `--offline` | 读上次实时运行的快照 `report/quota_snapshot.json`，不联网 |
-| `--out <path>` | 结果写入 **UTF-8 无 BOM** 文件，stdout 只回显路径 |
+| `--limit <n>` | 排序后取前 n 行；**仅 `list` / `export` 支持**，`summary` 会直接报错退出 3（避免聚合结果被静默截断） |
+| `--json` | 输出 JSON 信封（Agent 用）；`export` 不支持 |
+| `--offline` | 读上次快照 `report/quota_snapshot.json`，不联网 |
+| `--out <path>` | 数据命令：把结果写入 UTF-8 无 BOM 文件，stdout 只回显路径；`export`：CSV 目标路径 |
+| `--format <f>` | `export` 专用，目前只支持 `csv` |
 
-> **编码提示**：stdout 是 UTF-8。在 PowerShell 里用管道捕获前先设
-> `[Console]::OutputEncoding = [Text.Encoding]::UTF8`，否则中文 Windows 默认 GBK 解码会把中文变乱码、
-> 甚至破坏 JSON。图省事直接用 `--out`（绕开控制台解码），或从 cmd/Node/Python 调用（读原始字节，无此问题）。
+> **编码**：stdout 是 UTF-8。PowerShell 管道捕获前先设
+> `[Console]::OutputEncoding = [Text.Encoding]::UTF8`，否则中文 Windows 的 GBK 解码会弄乱中文、甚至破坏 JSON。
+> 图省事直接用 `--out`，或从 cmd / Node / Python 调用（读原始字节）。
 
-## 统一 Schema（`items[]`）
+## 统一 Schema（`items[]`，schema_version 2）
 
 | 字段 | 说明 |
 |---|---|
 | `channel` | `bailian` / `tencent` / `volcengine` |
 | `model_id` | 平台的模型/接入点 ID |
-| `display_name` | 显示名 |
-| `vendor` | 厂商（火山/千问能取到，腾讯部分为空） |
-| `state` | `claimable` `active` `exhausted` `expired` `unavailable` |
-| `unit` | 计量单位：`tokens` / `token` / `images` / `seconds` / `characters` / `积分` 等 |
-| `total` / `used` / `remaining` | 额度数值（可领取行的 `used`/`remaining` 为 null，尚未产生消耗） |
-| `expire_at` | 到期日 `YYYY-MM-DD`（没有则空） |
-| `callable_id` | 实际可调用的模型 ID（火山有版本后缀，如 `doubao-seed-2-0-lite-260428`） |
-| `synced_at` | 平台侧额度同步时间（火山按资源包返回，取最新） |
+| `display_name` | 显示名（缺失时回退为 ID） |
+| `vendor` | 归一化厂商名（`ByteDance`、`Tencent Hunyuan`、`Zhipu AI`、`Moonshot AI`…）；平台不报且无法从模型 ID 推断时为 `Unknown` |
+| `state` | 5 个标准状态之一 |
+| `unit` | 归一化单位：`tokens` / `images` / `characters` / `seconds` / `credits` / `requests`；未知单位原样保留 |
+| `raw_unit` | 平台返回的原始单位（如 `token`、`积分`），只读展示，不参与合计 |
+| `total` / `used` / `remaining` | 额度数值（可领取行的 `used`/`remaining` 为 null，`total` 为可领容量） |
+| `expire_at` | **真实到期日** `YYYY-MM-DD`；平台不提供则为空 |
+| `reset_at` | **额度重置日**。千问只给 `resetDate`（重置周期，不是到期），因此落在该字段 |
+| `callable_id` | 实际可调用 ID：火山带版本后缀，腾讯= `model_id`，千问= `model_id` |
+| `synced_at` | 平台侧同步时间；平台不提供时退化为抓取时间 |
 
-### state 口径怎么来的
+### 单位与厂商归一化
+
+- 单位：`token`/`tokens` → `tokens`；`image`/`images` → `images`；`character(s)` → `characters`；
+  `second(s)`/`sec` → `seconds`；`积分`/`credit(s)`/`point(s)` → `credits`；`request(s)` → `requests`。
+  未知单位保留原值，`raw_unit` 始终保留平台原文。
+- 厂商：中英文别名统一为英文规范名（`字节跳动`→`ByteDance`、`混元`→`Tencent Hunyuan`、
+  `智谱AI`/`智谱 AI`→`Zhipu AI`、`月之暗面`/`Kimi`→`Moonshot AI`、`阶跃星辰`→`StepFun`、
+  `优图`→`Tencent Youtu`、`Xiaomi MIMO`→`Xiaomi`）。平台不报厂商时按模型 ID 前缀推断
+  （`qwen*`→Alibaba、`deepseek*`→DeepSeek、`glm*`→Zhipu AI…），推断不出就是 `Unknown`，不猜。
+
+### state 口径与优先级
 
 | 标准状态 | 千问 | 腾讯 | 火山 |
 |---|---|---|---|
 | `claimable` — 可领未领 | — | `FreeTrialAvailable && !FreeTrialClaimed` | — |
-| `active` — 生效有余量 | `free_tier.status=valid` | `ChargeDetail.FreeQuota` 有值且未耗尽 | `state=Available` 且 `remaining>0` |
+| `active` — 生效有余量 | `status=valid` | 接入点 `ACTIVE` 且有 `FreeQuota` | `state=Available` 且 `remaining>0` |
 | `exhausted` — 用尽 | `status=exhaust` | `StopReason=FREE_QUOTA_EXHAUSTED` | `remaining<=0` |
 | `expired` — 已过期 | `status=expire` | — | — |
-| `unavailable` — 不可调用 | — | 接入点非 `ACTIVE`（模型预下线/已下线） | `state!=Available` |
+| `unavailable` — 不可调用 | — | 接入点非 `ACTIVE` | `state!=Available` |
+
+优先级固定为 **claimable > exhausted > unavailable > active**：额度耗尽优先于“不可调用”，
+因为正是额度耗尽解释了接入点为何被停；千问没有可用性信号，不会产生 `unavailable`。
+
+## 快照与 `--offline`
+
+每次实时 `list` / `summary` / `export` 都会**按渠道合并**写入 `report/quota_snapshot.json`：
+
+- 某个渠道抓取失败时，保留该渠道上一次的好数据，不会整体清空；
+- 写入是原子的（临时文件 + 移动），中途中断不会损坏快照；
+- 快照结构：`schema_version`、`generated_at`、`channels`、`refreshed`、`channel_meta`（每渠道 `fetched_at` / `rows`）。
+
+`--offline` 读取快照时：
+
+- **遵守 `--channel`**（旧版会返回所有缓存渠道，这是已修复的 bug）；
+- 信封里给出 `covered[]`（快照实际覆盖的请求渠道）、`missing[]`（请求了但快照从未抓过）、
+  `stale[]`（`fetched_at` 超过 24 小时）；
+- 自动迁移 schema 1 旧快照（补 `raw_unit`、把千问的 `resetDate` 从 `expire_at` 移到 `reset_at`、
+  补腾讯 `callable_id`），所以离线输出与实时运行同构。
+
+> 测试或便携场景可用环境变量 `QW_QUOTA_REPORT_DIR` 重定向输出目录（默认 `report\`）。
+
+## 导出 CSV（替代旧脚本）
+
+```powershell
+quota.ps1 export                                   # report\quota_export_YYYY-MM-DD_HHmmss.csv
+quota.ps1 export --state active --channel tencent --out D:\tmp\tencent_active.csv
+```
+
+列：`channel, model_id, display_name, vendor, state, unit, raw_unit, total, used, remaining,
+remaining_pct, expire_at, reset_at, callable_id, synced_at`。
+写文件用 UTF-8 **带 BOM**（Excel 友好）；`--out` 落 JSON 时是**无 BOM**。文件被占用时自动改名为带时间戳的副本。
 
 ## 退出码契约
 
 | code | 含义 |
 |---|---|
 | `0` | 成功 |
-| `1` | 有渠道失败（返回部分数据，失败原因在 `errors[]` 和 stderr） |
+| `1` | 有渠道失败（返回部分数据，原因在 `errors[]` 和 stderr） |
 | `2` | 筛选后无数据 |
 | `3` | 用法错误 / 运行时错误 |
 
-JSON 只写 stdout，诊断信息只写 stderr —— 直接 `| ConvertFrom-Json` 不会被污染。
+JSON 只写 stdout，诊断只写 stderr；`errors[].channel` 一定是真实渠道名（不会再出现 `unknown`）。
 
-## 典型场景
-
-```powershell
-# 我还有哪些额度可以领？
-quota.ps1 list --state claimable --json
-
-# 腾讯哪家模型快用完了？
-quota.ps1 list --channel tencent --state active --limit 10
-
-# 快速回答，不联网（读上次快照）
-quota.ps1 summary --offline --json
-
-# 查不到数据时先体检
-quota.ps1 channels --json
-```
-
-## 让 Agent 用上它
-
-说明书在 `skills/Kaka_api_quota_report/SKILL.md`（含完整契约、schema、编码约定、安全边界），已注入以下 9 个 Agent skills 目录（与 thcli 同款位置，SHA256 校验一致）：
-
-```
-C:\Users\SHAN01\.agents\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.claude\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.cline\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.codebuddy\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.cursor\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.kilo\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.openclaw\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.roo\skills\Kaka_api_quota_report\
-C:\Users\SHAN01\.trae-cn\skills\Kaka_api_quota_report\
-```
-
-更新 SKILL.md 后同步刷新（源文件改动不会自动传播）：
+## 测试与 CI
 
 ```powershell
-Get-ChildItem C:\Users\SHAN01\*\skills\Kaka_api_quota_report -Directory -ErrorAction SilentlyContinue |
-  ForEach-Object { Copy-Item E:\Task\task09\skills\Kaka_api_quota_report\SKILL.md (Join-Path $_.FullName 'SKILL.md') -Force }
+powershell -ExecutionPolicy Bypass -NoProfile -File tests\run-tests.ps1
 ```
+
+零依赖：每个渠道一份固定 JSON fixture，直接测纯映射函数；再用临时快照跑端到端
+（离线渠道过滤、退出码、BOM 规则、schema 1 迁移）。`.github/workflows/ci.yml`
+在 `windows-latest` 上先做全量语法解析，再跑测试。
 
 ## 文件结构
 
 ```
-quota.ps1                    统一入口（参数解析 + 分发，固定在仓库根）
-run_quota.bat                双击启动器（透传参数，如 run_quota.bat summary --json）
-lib\common.ps1               公共层：编码修复、子进程双流捕获、统一 Schema、排序、日志
-lib\channel_bailian.ps1      千问/百炼
-lib\channel_tencent.ps1      腾讯 TokenHub
-lib\channel_volcengine.ps1   火山方舟
-skills\Kaka_api_quota_report\SKILL.md  Agent 说明书（已注入 9 个 Agent skills 目录）
-docs\                        本文件与其余全部文档、CLI 参考指南
-legacy\bailian\               千问单渠道报表（脚本未改动）
-legacy\tencent\               腾讯单渠道报表
-data\arkcli_quota\            火山渠道额度快照（json/csv/xlsx）
-report\quota_snapshot.json    --offline 读取的快照（实时运行自动按渠道合并）
-report\quota_cli.log          运行日志
+quota.ps1                    统一入口（固定在仓库根：SKILL.md 硬编码此路径）
+lib\common.ps1               编码、子进程双流捕获、原子写、统一 Schema、排序、日志
+lib\normalize.ps1            单位/厂商/日期归一化 + 旧快照行升级
+lib\registry.ps1             唯一渠道注册表：别名、CLI 名、rows/auth 函数（help 也由它生成）
+lib\channel_*.ps1            三个渠道：抓取 + 纯映射函数（ConvertTo-*Rows，可离线测）
+tools\sync-skill.ps1         把 SKILL.md 同步/校验到所有 Agent skills 目录
+tests\run-tests.ps1          零依赖测试套件 + fixtures
+skills\Kaka_api_quota_report\SKILL.md  Agent 说明书
+docs\                        文档与 CLI 参考
+legacy\                      已冻结的单渠道旧脚本（内容不动）
+report\                      生成产物（gitignored）
 ```
 
 ## 与旧脚本的关系
 
-旧脚本**继续可用、内容未改动**（已移入 `legacy\`）：
+`legacy/bailian`、`legacy/tencent` 是原始单渠道报表脚本，**保持字节不变、仍可使用，但不再维护**。
+新需求（CSV 落盘、统一字段）请用 `quota.ps1 export`；旧脚本的说明见
+[`README_bailian_zh.md`](README_bailian_zh.md)、[`README_thcli_zh.md`](README_thcli_zh.md)。
 
-- `legacy/bailian/quota_report.ps1` + `run_bailian_report.bat`：千问专项，输出 CSV/xlsx
-- `legacy/tencent/thcli_quota_report.ps1` + `run_thcli_report.bat`：腾讯专项，三分类 CSV（含登录自修复）
+## 同步 Agent 技能
 
-`quota.ps1` 是横向汇总入口；如果你要的是"带 Excel 报表落盘"，仍用旧脚本。
+`skills/Kaka_api_quota_report/SKILL.md` 修改后不会自动传播：
+
+```powershell
+powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill.ps1
+powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill.ps1 -VerifyOnly
+```
+
+脚本自动扫描 `%USERPROFILE%\*\skills\Kaka_api_quota_report`，输出 `OK / UPDATED / DIFF / MISSING`
+和源文件 SHA256 校验结果。
 
 ## 排障
 
 | 现象 | 处理 |
 |---|---|
-| `channels` 显示某渠道 `auth` 失败 | 按 `remedy` 执行，例如 `thcli auth login` / `arkcli auth login volc-sso` / `qianwen auth login`（均为交互式登录，需人工完成） |
-| 退出码 1 且 `errors[]` 里是 `fetch` | 单独跑 `thcli doctor` / `arkcli doctor` |
-| 中文乱码 / JSON 解析失败 | 脚本已内置 `[Console]::OutputEncoding=UTF8`；若你在别的终端复现，先设同样编码 |
-| 想复用上次结果 | `--offline`（读 `report/quota_snapshot.json`） |
+| `channels` 显示某渠道 `auth` 失败 | 按 `remedy` 执行：`thcli auth login` / `arkcli auth login volc-sso` / `qianwen auth login`（交互式，需人工） |
+| 退出码 1 且 `errors[]` 是 `fetch` | 单独跑 `thcli doctor` / `arkcli doctor` |
+| 中文乱码 / JSON 解析失败 | 用 `--out`，或先设 `[Console]::OutputEncoding=UTF8` |
+| 离线数据看起来旧 | 看信封 `stale[]` / `channel_meta[].age_hours`，再跑一次实时命令 |
 | 详细日志 | `report/quota_cli.log` |

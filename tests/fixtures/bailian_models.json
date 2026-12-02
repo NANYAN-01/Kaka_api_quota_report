@@ -1,0 +1,58 @@
+{
+  "models": [
+    {
+      "id": "qwen-max",
+      "display_name": "Qwen Max",
+      "provider": "",
+      "free_tier": {
+        "quota": {
+          "status": "valid",
+          "unit": "token",
+          "total": 1000,
+          "remaining": 250,
+          "resetDate": "2026-12-31T00:00:00+08:00"
+        }
+      }
+    },
+    {
+      "id": "deepseek-v3",
+      "provider": "DeepSeek",
+      "free_tier": {
+        "quota": {
+          "status": "exhaust",
+          "unit": "tokens",
+          "total": 500,
+          "remaining": 0,
+          "resetDate": "2026-12-01"
+        }
+      }
+    },
+    {
+      "id": "qwen-vl",
+      "free_tier": {
+        "quota": {
+          "status": "expire",
+          "unit": "images",
+          "total": 10,
+          "remaining": 0,
+          "resetDate": "2026-11-01"
+        }
+      }
+    },
+    {
+      "id": "glm-4",
+      "free_tier": {
+        "quota": {
+          "status": "unknown-status",
+          "unit": "tokens",
+          "total": 1,
+          "remaining": 1
+        }
+      }
+    },
+    {
+      "id": "no-free-tier",
+      "free_tier": null
+    }
+  ]
+}

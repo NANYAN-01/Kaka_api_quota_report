@@ -13,7 +13,7 @@ function Get-VolcJson([string[]]$CliArgs) {
         throw [QuotaChannelException]::new('volcengine', 'fetch',
             'install arkcli (@volcengine/ark-cli)', 'arkcli not found in PATH')
     }
-    $r = Invoke-Native 'arkcli' $CliArgs
+    $r = Invoke-Native 'arkcli' $CliArgs -Channel 'volcengine'
     # arkcli writes failures as JSON on stderr and successes on stdout.
     $j = ConvertFrom-MixedJson $r.Output
     if (-not $j) { $j = ConvertFrom-MixedJson $r.Error }
@@ -41,7 +41,7 @@ function Get-VolcJson([string[]]$CliArgs) {
     return $j
 }
 
-function Test-VolcengineAuthInfo {
+function Get-VolcengineAuthInfo {
     if (-not (Test-VolcengineCli)) {
         return [pscustomobject]@{ ok = $false; detail = 'arkcli not found in PATH'
             remedy = 'install @volcengine/ark-cli' }
@@ -56,42 +56,38 @@ function Test-VolcengineAuthInfo {
     }
 }
 
-function Get-VolcengineRows {
-    $free = Get-VolcJson @('usage', 'balance', '--type', 'free-quota', '--page-all', '--format', 'json')
-    $synced = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-
-    # Catalog join is best-effort: callable ids are nice-to-have, not worth
-    # failing the whole channel if `arkcli models list` hiccups.
+# Pure mapping: free-quota + catalog JSON -> unified rows (testable offline).
+# Precedence: exhausted (remaining <= 0) > unavailable (state != Available) >
+# active, so a stopped model with leftover quota is reported as unavailable.
+function ConvertTo-VolcengineRows($Free, $Catalog, [string]$SyncedAt = '') {
     $callableByName = @{}
-    try {
-        $cat = Get-VolcJson @('models', 'list', '--page-all', '--format', 'json')
-        foreach ($c in @($cat.items)) {
-            if ($c.name -and $c.callable_model_id -and -not $callableByName.ContainsKey($c.name)) {
-                $callableByName[$c.name] = $c.callable_model_id
-            }
+    foreach ($c in @($Catalog.items)) {
+        if ($c -and $c.name -and $c.callable_model_id -and -not $callableByName.ContainsKey($c.name)) {
+            $callableByName[$c.name] = $c.callable_model_id
         }
-    } catch {
-        Write-QuotaLog "volcengine: models catalog join skipped: $_"
     }
 
     $items = @()
-    if ($free.PSObject.Properties['items']) { $items = @($free.items) }
+    if ($Free -and $Free.PSObject.Properties['items']) { $items = @($Free.items) }
 
     $rows = @()
     foreach ($it in $items) {
+        if (-not $it) { continue }
         $packs = @()
         if ($it.PSObject.Properties['resource_packs'] -and $it.resource_packs) { $packs = @($it.resource_packs) }
         if ($packs.Count -eq 0 -and $it.PSObject.Properties['free_usage'] -and $it.free_usage) {
             $packs = @($it.free_usage)
         }
-        $total = 0L; $used = 0L; $rem = 0L; $sync = ''
-        foreach ($p in $packs) {
-            if ($null -ne $p.total)      { $total += [long]$p.total }
-            if ($null -ne $p.consumed)   { $used  += [long]$p.consumed }
-            if ($null -ne $p.remaining)  { $rem   += [long]$p.remaining }
-            if ($p.sync_time)            { $sync  = [string]$p.sync_time }
-        }
         if ($packs.Count -eq 0) { continue }  # no free pack on this model
+
+        $total = 0L; $used = 0L; $rem = 0L; $sync = ''; $expire = ''
+        foreach ($p in $packs) {
+            if ($null -ne $p.total)     { $total += [long]$p.total }
+            if ($null -ne $p.consumed)  { $used  += [long]$p.consumed }
+            if ($null -ne $p.remaining) { $rem   += [long]$p.remaining }
+            if ($p.sync_time)           { $sync  = [string]$p.sync_time }
+            if ($p.PSObject.Properties['expire_time'] -and $p.expire_time) { $expire = [string]$p.expire_time }
+        }
 
         $state = 'unavailable'
         if ($rem -le 0 -and $total -gt 0) { $state = 'exhausted' }
@@ -102,11 +98,29 @@ function Get-VolcengineRows {
         if ($callableByName.ContainsKey($name)) { $callable = $callableByName[$name] }
 
         $rows += New-QuotaRow -Channel 'volcengine' -ModelId $name `
-            -DisplayName ([string]$it.display_name) -Vendor ([string]$it.vendor) `
-            -State $state -Unit 'tokens' -Total $total -Used $used -Remaining $rem `
+            -DisplayName ([string]$it.display_name) `
+            -Vendor (Get-QuotaVendor ([string]$it.vendor) $name) `
+            -State $state -Unit 'tokens' -RawUnit 'tokens' `
+            -Total $total -Used $used -Remaining $rem `
+            -ExpireAt (ConvertTo-QuotaDate $expire) -ResetAt '' `
             -CallableId $callable -SyncedAt $sync
     }
     # synced_at falls back to fetch time when the API sent no per-pack sync time.
-    foreach ($r in $rows) { if (-not $r.synced_at) { $r.synced_at = $synced } }
+    foreach ($r in $rows) { if (-not $r.synced_at) { $r.synced_at = $SyncedAt } }
     return , @($rows)
+}
+
+function Get-VolcengineRows {
+    $free = Get-VolcJson @('usage', 'balance', '--type', 'free-quota', '--page-all', '--format', 'json')
+
+    # Catalog join is best-effort: callable ids are nice-to-have, not worth
+    # failing the whole channel if `arkcli models list` hiccups.
+    $catalog = $null
+    try {
+        $catalog = Get-VolcJson @('models', 'list', '--page-all', '--format', 'json')
+    } catch {
+        Write-QuotaLog "volcengine: models catalog join skipped: $_"
+    }
+
+    return ConvertTo-VolcengineRows $free $catalog -SyncedAt ((Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'))
 }

@@ -1,0 +1,33 @@
+{
+  "ModelEndpointSet": [
+    {
+      "ModelId": "hunyuan-lite",
+      "ModelName": "Hunyuan Lite",
+      "Status": "ACTIVE",
+      "FreeTrialAvailable": true,
+      "FreeTrialClaimed": false
+    },
+    {
+      "ModelId": "deepseek-v3",
+      "ModelName": "DeepSeek V3",
+      "Status": "ACTIVE",
+      "FreeTrialAvailable": false,
+      "FreeTrialClaimed": true,
+      "ChargeDetail": "{\"FreeQuota\":{\"TotalQuota\":1000,\"UsedQuota\":700,\"ExpireTime\":\"2026-12-31 00:00:00\"}}"
+    },
+    {
+      "ModelId": "old-exhausted",
+      "ModelName": "Old Exhausted",
+      "Status": "OFFLINE",
+      "StopReason": "FREE_QUOTA_EXHAUSTED",
+      "ChargeDetail": "{\"FreeQuota\":{\"TotalQuota\":100,\"UsedQuota\":100,\"ExpireTime\":\"2026-11-01\"}}"
+    },
+    {
+      "ModelId": "pre-offline",
+      "ModelName": "Pre Offline",
+      "Status": "PRE_OFFLINE",
+      "ChargeDetail": "{\"FreeQuota\":{\"TotalQuota\":500,\"UsedQuota\":0,\"ExpireTime\":\"2026-13\"}}"
+    }
+  ],
+  "TotalCount": 4
+}

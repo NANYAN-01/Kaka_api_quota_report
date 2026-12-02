@@ -1,6 +1,10 @@
 # Generated reports and logs (local output, not source)
 report/
 
+# Local-only quota snapshots / one-off exports.
+# Contains personal account details (see AGENTS.md) - never commit.
+data/
+
 # Python
 __pycache__/
 *.pyc

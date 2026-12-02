@@ -16,6 +16,16 @@ class QuotaChannelException : System.Exception {
     }
 }
 
+if (-not $script:QuotaRoot) { $script:QuotaRoot = Split-Path -Parent $PSScriptRoot }
+
+# Canonical state vocabulary (ordered by urgency). Every adapter maps its
+# platform-specific status words onto exactly these five values.
+$script:QuotaStates = @('claimable', 'active', 'exhausted', 'expired', 'unavailable')
+$script:StateRank = @{}
+for ($i = 0; $i -lt $script:QuotaStates.Count; $i++) { $script:StateRank[$script:QuotaStates[$i]] = $i }
+
+function Get-QuotaStates { return @($script:QuotaStates) }
+
 function Set-QuotaEncoding {
     # PowerShell 5.1 decodes native stdout with the console codepage;
     # without this, UTF-8 JSON containing CJK text breaks ConvertFrom-Json.
@@ -23,8 +33,11 @@ function Set-QuotaEncoding {
 }
 
 function Get-QuotaReportDir {
-    $dir = Join-Path $script:QuotaRoot 'report'
-    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+    # QW_QUOTA_REPORT_DIR exists so tests (and portable copies) can redirect
+    # output without touching the repo.
+    $dir = $env:QW_QUOTA_REPORT_DIR
+    if (-not $dir) { $dir = Join-Path $script:QuotaRoot 'report' }
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
     return $dir
 }
 
@@ -38,16 +51,42 @@ function Write-QuotaError([string]$msg) {
     [Console]::Error.WriteLine("ERROR: $msg")
 }
 
+# Atomic UTF-8 write: a crash mid-write leaves the previous file intact.
+# -Bom is for Excel-facing output only; snapshots and --out stay BOM-less.
+function Write-QuotaTextFile {
+    param([string]$Path, [string]$Text, [switch]$Bom)
+    $dir = Split-Path -Parent $Path
+    if (-not $dir) { $dir = '.' }
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $tmp = Join-Path $dir ('.' + [System.IO.Path]::GetFileName($Path) + '.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [System.IO.File]::WriteAllText($tmp, $Text, (New-Object System.Text.UTF8Encoding($Bom.IsPresent)))
+        Move-Item -LiteralPath $tmp -Destination $Path -Force
+    } finally {
+        if (Test-Path $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
+    }
+}
+
+# Quote a single argument for Start-Process -ArgumentList (which joins the
+# array with spaces and would otherwise split values containing spaces).
+function ConvertTo-NativeArgument([string]$Value) {
+    if ($null -eq $Value) { return '""' }
+    if ($Value -eq '') { return '""' }
+    if ($Value -match '[\s"]') { return '"' + ($Value -replace '"', '\"') + '"' }
+    return $Value
+}
+
 # Run a native command with stdout/stderr captured to separate temp files.
 # PS 5.1 mangles `2>&1` on native commands (ErrorRecord formatting interleaves
 # into the stream and breaks JSON), so redirection goes through files instead.
+# -Channel keeps failures attributed to the right channel in errors[].
 function Invoke-Native {
-    param([string]$File, [string[]]$CliArgs)
+    param([string]$File, [string[]]$CliArgs, [string]$Channel = 'unknown')
 
     # Normalize shims: only real executables can be Start-Processed.
     $cmd = Get-Command $File -ErrorAction SilentlyContinue
     if (-not $cmd) {
-        throw [QuotaChannelException]::new('unknown', 'fetch', "install '$File' and add it to PATH",
+        throw [QuotaChannelException]::new($Channel, 'fetch', "install '$File' and add it to PATH",
             "'$File' not found in PATH")
     }
     $src  = [string]$cmd.Source
@@ -63,7 +102,8 @@ function Invoke-Native {
         $host_ = 'cmd.exe'
         $prefix = @('/c', $qsrc)
     }
-    $argList = @($prefix) + @($CliArgs)
+    $argList = @($prefix)
+    foreach ($a in @($CliArgs)) { $argList += (ConvertTo-NativeArgument ([string]$a)) }
 
     $tmpO = [System.IO.Path]::GetTempFileName()
     $tmpE = [System.IO.Path]::GetTempFileName()
@@ -73,7 +113,7 @@ function Invoke-Native {
         $stdout = [System.IO.File]::ReadAllText($tmpO, [System.Text.Encoding]::UTF8)
         $stderr = [System.IO.File]::ReadAllText($tmpE, [System.Text.Encoding]::UTF8)
     } catch {
-        throw [QuotaChannelException]::new('unknown', 'fetch', "check that '$File' runs outside this CLI",
+        throw [QuotaChannelException]::new($Channel, 'fetch', "check that '$File' runs outside this CLI",
             "failed to start ${File}: $_")
     } finally {
         Remove-Item -Path $tmpO, $tmpE -Force -ErrorAction SilentlyContinue
@@ -81,20 +121,35 @@ function Invoke-Native {
     return [pscustomobject]@{ Output = $stdout; Error = $stderr; ExitCode = $p.ExitCode }
 }
 
-# Extract the first JSON object from mixed CLI output (some CLIs print
-# preamble lines around their JSON payload).
+# Extract the JSON object from mixed CLI output (some CLIs print preamble
+# lines around their payload). Tries each opening brace in order and accepts
+# the first complete object, so nested objects are never returned by mistake
+# and a stray brace in a log line cannot swallow the real payload.
 function ConvertFrom-MixedJson([string]$Text) {
-    $m = [regex]::Match($Text, '\{[\s\S]*\}')
-    if (-not $m.Success) { return $null }
-    try { return ($m.Value | ConvertFrom-Json) } catch { return $null }
+    if (-not $Text) { return $null }
+    $starts = New-Object System.Collections.ArrayList
+    for ($i = 0; $i -lt $Text.Length; $i++) {
+        if ($Text[$i] -eq '{') { [void]$starts.Add($i); if ($starts.Count -ge 30) { break } }
+    }
+    foreach ($s in $starts) {
+        $candidate = $Text.Substring($s)
+        try { return ($candidate | ConvertFrom-Json) } catch {}
+        $lastEnd = $candidate.LastIndexOf('}')
+        if ($lastEnd -gt 0 -and $lastEnd -lt ($candidate.Length - 1)) {
+            try { return ($candidate.Substring(0, $lastEnd + 1) | ConvertFrom-Json) } catch {}
+        }
+    }
+    return $null
 }
 
-# One unified row - the cross-channel schema.
+# One unified row - the cross-channel schema (schema_version 2).
 function New-QuotaRow {
     param(
         [string]$Channel, [string]$ModelId, [string]$DisplayName, [string]$Vendor,
-        [string]$State, [string]$Unit, $Total, $Used, $Remaining,
-        [string]$ExpireAt = '', [string]$CallableId = '', [string]$SyncedAt = ''
+        [string]$State, [string]$Unit, [string]$RawUnit = '',
+        $Total, $Used, $Remaining,
+        [string]$ExpireAt = '', [string]$ResetAt = '',
+        [string]$CallableId = '', [string]$SyncedAt = ''
     )
     [pscustomobject][ordered]@{
         channel      = $Channel
@@ -103,19 +158,19 @@ function New-QuotaRow {
         vendor       = $Vendor
         state        = $State
         unit         = $Unit
+        raw_unit     = $RawUnit
         total        = $Total
         used         = $Used
         remaining    = $Remaining
         expire_at    = $ExpireAt
+        reset_at     = $ResetAt
         callable_id  = $CallableId
         synced_at    = $SyncedAt
     }
 }
 
-# Sort order shared by list/summary/report:
+# Sort order shared by list/summary/export:
 # claimable -> active -> exhausted -> expired -> unavailable, most urgent first.
-$script:StateRank = @{ claimable = 0; active = 1; exhausted = 2; expired = 3; unavailable = 4 }
-
 function Sort-QuotaRows([object[]]$Rows) {
     $rank = $script:StateRank
     return @($Rows | Sort-Object `
@@ -134,7 +189,8 @@ function Format-QuotaRows([object[]]$Rows) {
         @{ n = 'TOTAL';    e = { $_.total } },
         @{ n = 'REMAIN';   e = { $_.remaining } },
         @{ n = 'UNIT';     e = { $_.unit } },
-        @{ n = 'EXPIRE';   e = { $_.expire_at } }
+        @{ n = 'EXPIRE';   e = { $_.expire_at } },
+        @{ n = 'RESET';    e = { $_.reset_at } }
     return ($view | Format-Table -AutoSize | Out-String -Width 240).TrimEnd()
 }
 

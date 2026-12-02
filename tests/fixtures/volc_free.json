@@ -1,0 +1,32 @@
+{
+  "items": [
+    {
+      "model": "doubao-seed-2-0-lite",
+      "display_name": "Doubao-Seed-2.0-lite",
+      "vendor": "字节跳动",
+      "state": "Available",
+      "resource_packs": [
+        {
+          "total": 1000,
+          "consumed": 400,
+          "remaining": 600,
+          "sync_time": "2026-12-01T10:00:00+08:00",
+          "type": "FreeInference"
+        }
+      ]
+    },
+    {
+      "model": "kimi-k3",
+      "vendor": "Kimi",
+      "state": "Unavailable",
+      "resource_packs": [
+        { "total": 500, "consumed": 500, "remaining": 0, "sync_time": "2026-12-01T10:00:00+08:00" }
+      ]
+    },
+    {
+      "model": "no-pack",
+      "state": "Available",
+      "resource_packs": []
+    }
+  ]
+}

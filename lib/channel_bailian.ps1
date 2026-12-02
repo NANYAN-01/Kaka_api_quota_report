@@ -1,5 +1,7 @@
 # channel_bailian.ps1 - Alibaba Bailian / QianWen (qianwen CLI) quota rows.
 # Data source: qianwen models list --all --format json (free_tier.quota blocks).
+# Contract: Get-BailianRows returns unified rows or throws QuotaChannelException.
+#           Get-BailianAuthInfo returns read-only auth status.
 
 function Get-BailianCliPath {
     $c = Get-Command 'qianwen' -ErrorAction SilentlyContinue
@@ -16,12 +18,12 @@ function Invoke-Qianwen([string[]]$CliArgs) {
             'install the qianwen CLI', 'qianwen not found in PATH')
     }
     if ($path -match '\.ps1$') {
-        return Invoke-Native 'powershell' (@('-ExecutionPolicy', 'Bypass', '-File', $path) + $CliArgs)
+        return Invoke-Native 'powershell' (@('-ExecutionPolicy', 'Bypass', '-File', $path) + $CliArgs) -Channel 'bailian'
     }
-    return Invoke-Native $path $CliArgs
+    return Invoke-Native $path $CliArgs -Channel 'bailian'
 }
 
-function Test-BailianAuthInfo {
+function Get-BailianAuthInfo {
     if (-not (Get-BailianCliPath)) {
         return [pscustomobject]@{ ok = $false; detail = 'qianwen not found in PATH'
             remedy = 'install the qianwen CLI' }
@@ -38,8 +40,41 @@ function Test-BailianAuthInfo {
         remedy = 'qianwen auth login (the report script can auto re-login)' }
 }
 
+# Pure mapping: qianwen models JSON -> unified rows (testable without network).
+# Bailian reports a quota RESET date, not an expiry date, so expire_at stays
+# empty and resetDate lands in reset_at.
+function ConvertTo-BailianRows($Json, [string]$SyncedAt = '') {
+    $stateMap = @{ valid = 'active'; exhaust = 'exhausted'; expire = 'expired' }
+    $rows = @()
+    if (-not $Json) { return , @($rows) }
+    foreach ($m in @($Json.models)) {
+        if (-not $m -or -not $m.free_tier) { continue }
+        $q = $m.free_tier.quota
+        if (-not $q -or $null -eq $q.remaining -or -not $q.total) { continue }
+        $status = [string]$q.status
+        if (-not $stateMap.ContainsKey($status)) { continue }
+
+        $total = [long]$q.total
+        $rem   = [long]$q.remaining
+        $name  = [string]$m.id
+        if ($m.PSObject.Properties['display_name'] -and $m.display_name) { $name = [string]$m.display_name }
+
+        $vendor = ''
+        if ($m.PSObject.Properties['provider'] -and $m.provider) { $vendor = [string]$m.provider }
+
+        $rawUnit = [string]$q.unit
+        $rows += New-QuotaRow -Channel 'bailian' -ModelId ([string]$m.id) -DisplayName $name `
+            -Vendor (Get-QuotaVendor $vendor ([string]$m.id)) -State $stateMap[$status] `
+            -Unit (ConvertTo-QuotaUnit $rawUnit) -RawUnit $rawUnit `
+            -Total $total -Used ($total - $rem) -Remaining $rem `
+            -ExpireAt '' -ResetAt (ConvertTo-QuotaDate ([string]$q.resetDate)) `
+            -CallableId ([string]$m.id) -SyncedAt $SyncedAt
+    }
+    return , @($rows)
+}
+
 function Get-BailianRows {
-    $auth = Test-BailianAuthInfo
+    $auth = Get-BailianAuthInfo
     if (-not $auth.ok) {
         throw [QuotaChannelException]::new('bailian', 'auth', $auth.remedy, $auth.detail)
     }
@@ -55,33 +90,5 @@ function Get-BailianRows {
             'cannot parse qianwen JSON output')
     }
 
-    $synced = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-    $stateMap = @{ valid = 'active'; exhaust = 'exhausted'; expire = 'expired' }
-
-    $rows = @()
-    foreach ($m in @($j.models)) {
-        if (-not $m.free_tier) { continue }
-        $q = $m.free_tier.quota
-        if (-not $q -or $null -eq $q.remaining -or -not $q.total) { continue }
-        $status = [string]$q.status
-        if (-not $stateMap.ContainsKey($status)) { continue }
-        $state = $stateMap[$status]
-
-        $total = [long]$q.total
-        $rem   = [long]$q.remaining
-        $name  = [string]$m.id
-        if ($m.PSObject.Properties['display_name'] -and $m.display_name) { $name = [string]$m.display_name }
-
-        $expire = ''
-        if ($q.resetDate) { $expire = ([string]$q.resetDate).Substring(0, 10) }
-
-        $vendor = ''
-        if ($m.PSObject.Properties['provider'] -and $m.provider) { $vendor = [string]$m.provider }
-
-        $rows += New-QuotaRow -Channel 'bailian' -ModelId ([string]$m.id) -DisplayName $name `
-            -Vendor $vendor -State $state -Unit ([string]$q.unit) `
-            -Total $total -Used ($total - $rem) -Remaining $rem `
-            -ExpireAt $expire -CallableId ([string]$m.id) -SyncedAt $synced
-    }
-    return , @($rows)
+    return ConvertTo-BailianRows $j -SyncedAt ((Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'))
 }

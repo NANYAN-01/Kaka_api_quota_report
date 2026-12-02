@@ -1,6 +1,6 @@
 # channel_tencent.ps1 - Tencent Cloud TokenHub (thcli) quota rows.
 # Contract: Get-TencentRows returns unified rows or throws QuotaChannelException.
-#           Get-TencentChannelInfo returns read-only auth/CLI status.
+#           Get-TencentAuthInfo returns read-only auth/CLI status.
 
 function Test-TencentCli {
     return [bool](Get-Command 'thcli' -ErrorAction SilentlyContinue)
@@ -11,7 +11,7 @@ function Get-TencentAuthInfo {
         return [pscustomobject]@{ ok = $false; detail = 'thcli not found in PATH'
             remedy = 'npm i -g tencent-tokenhub-cli' }
     }
-    $r = Invoke-Native 'thcli' @('auth', 'status')
+    $r = Invoke-Native 'thcli' @('auth', 'status') -Channel 'tencent'
     if ($r.ExitCode -eq 0) {
         return [pscustomobject]@{ ok = $true; detail = 'logged in'; remedy = '' }
     }
@@ -24,7 +24,7 @@ function Get-TencentPages([string[]]$BaseArgs, [string]$SetProperty) {
     $all = @()
     $offset = 0
     while ($true) {
-        $r = Invoke-Native 'thcli' ($BaseArgs + @('--json', '--limit', '100', '--offset', "$offset"))
+        $r = Invoke-Native 'thcli' ($BaseArgs + @('--json', '--limit', '100', '--offset', "$offset")) -Channel 'tencent'
         if ($r.ExitCode -ne 0) {
             throw [QuotaChannelException]::new('tencent', 'fetch', 'run: thcli doctor',
                 "thcli $($BaseArgs -join ' ') exited $($r.ExitCode)")
@@ -45,19 +45,24 @@ function Get-TencentPages([string[]]$BaseArgs, [string]$SetProperty) {
     return , @($all)
 }
 
-function Get-TencentRows {
-    $auth = Get-TencentAuthInfo
-    if (-not $auth.ok) {
-        throw [QuotaChannelException]::new('tencent', 'auth', $auth.remedy, $auth.detail)
+function Get-TencentChargeQuota($Endpoint) {
+    if (-not $Endpoint.ChargeDetail) { return $null }
+    if ($Endpoint.ChargeDetail -is [string]) {
+        try { return ($Endpoint.ChargeDetail | ConvertFrom-Json).FreeQuota } catch { return $null }
     }
+    if ($Endpoint.ChargeDetail.PSObject.Properties['FreeQuota']) { return $Endpoint.ChargeDetail.FreeQuota }
+    return $null
+}
 
-    $endpoints = Get-TencentPages @('endpoint', 'list') 'ModelEndpointSet'
-    $models    = Get-TencentPages @('models', 'list')   'ModelSet'
-    $synced    = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-
-    # model id -> unit / free-trial / brand lookups (join against models list).
+# Pure mapping: endpoints + models JSON -> unified rows (testable offline).
+# State precedence is explicit: claimable (never claimed) > exhausted
+# (FREE_QUOTA_EXHAUSTED) > unavailable (endpoint not ACTIVE) > active.
+# "Exhausted" wins over "unavailable" because the spent quota explains why the
+# endpoint was stopped; the row is still marked unavailable via its status text.
+function ConvertTo-TencentRows([object[]]$Endpoints, [object[]]$Models, [string]$SyncedAt = '') {
     $unitById = @{}; $trialById = @{}; $metaById = @{}
-    foreach ($m in $models) {
+    foreach ($m in @($Models)) {
+        if (-not $m) { continue }
         $ids = @($m.ModelId) + @($m.ExtraModelIds)
         foreach ($id in $ids) {
             if (-not $id) { continue }
@@ -68,7 +73,8 @@ function Get-TencentRows {
     }
 
     $rows = @()
-    foreach ($e in $endpoints) {
+    foreach ($e in @($Endpoints)) {
+        if (-not $e) { continue }
         $id = $e.ModelId
         $meta = $null
         if ($metaById.ContainsKey($id)) { $meta = $metaById[$id] }
@@ -76,26 +82,23 @@ function Get-TencentRows {
         if (-not $name -and $meta) { $name = $meta.DisplayName }
         if (-not $name) { $name = $id }
         $vendor = ''
-        if ($meta -and $meta.Brand) { $vendor = $meta.Brand }
-        $unit = ''
-        if ($unitById.ContainsKey($id)) { $unit = $unitById[$id] }
+        if ($meta -and $meta.Brand) { $vendor = [string]$meta.Brand }
+        $rawUnit = ''
+        if ($unitById.ContainsKey($id)) { $rawUnit = [string]$unitById[$id] }
 
-        $quota = $null
-        if ($e.ChargeDetail) {
-            try { $quota = ($e.ChargeDetail | ConvertFrom-Json).FreeQuota } catch {}
-        }
+        $quota = Get-TencentChargeQuota $e
 
         if ($e.FreeTrialAvailable -and -not $e.FreeTrialClaimed) {
-            # Free trial exists on a model that was never claimed.
-            $cap = $null; $days = $null
+            $cap = $null
             if ($trialById.ContainsKey($id)) {
-                $cap  = [long]$trialById[$id].CapacitySize
-                $days = $trialById[$id].ValidityDays
-                if (-not $unit) { $unit = $trialById[$id].Unit }
+                $cap = [long]$trialById[$id].CapacitySize
+                if (-not $rawUnit) { $rawUnit = [string]$trialById[$id].Unit }
             }
             $rows += New-QuotaRow -Channel 'tencent' -ModelId $id -DisplayName $name `
-                -Vendor $vendor -State 'claimable' -Unit $unit `
-                -Total $cap -Used $null -Remaining $null -SyncedAt $synced
+                -Vendor (Get-QuotaVendor $vendor $id) -State 'claimable' `
+                -Unit (ConvertTo-QuotaUnit $rawUnit) -RawUnit $rawUnit `
+                -Total $cap -Used $null -Remaining $null `
+                -CallableId $id -SyncedAt $SyncedAt
             continue
         }
 
@@ -103,17 +106,27 @@ function Get-TencentRows {
 
         $state = 'active'
         if ($e.StopReason -eq 'FREE_QUOTA_EXHAUSTED') { $state = 'exhausted' }
-        elseif ($e.Status -ne 'ACTIVE') { $state = 'unavailable' }  # model pre-offline/offline
+        elseif ($e.Status -ne 'ACTIVE') { $state = 'unavailable' }
 
         $total = [long]$quota.TotalQuota
         $used  = [long]$quota.UsedQuota
-        $expire = ''
-        if ($quota.ExpireTime) { $expire = ([string]$quota.ExpireTime).Substring(0, 10) }
-
         $rows += New-QuotaRow -Channel 'tencent' -ModelId $id -DisplayName $name `
-            -Vendor $vendor -State $state -Unit $unit `
+            -Vendor (Get-QuotaVendor $vendor $id) -State $state `
+            -Unit (ConvertTo-QuotaUnit $rawUnit) -RawUnit $rawUnit `
             -Total $total -Used $used -Remaining ($total - $used) `
-            -ExpireAt $expire -SyncedAt $synced
+            -ExpireAt (ConvertTo-QuotaDate ([string]$quota.ExpireTime)) -ResetAt '' `
+            -CallableId $id -SyncedAt $SyncedAt
     }
     return , @($rows)
+}
+
+function Get-TencentRows {
+    $auth = Get-TencentAuthInfo
+    if (-not $auth.ok) {
+        throw [QuotaChannelException]::new('tencent', 'auth', $auth.remedy, $auth.detail)
+    }
+
+    $endpoints = Get-TencentPages @('endpoint', 'list') 'ModelEndpointSet'
+    $models    = Get-TencentPages @('models', 'list')   'ModelSet'
+    return ConvertTo-TencentRows $endpoints $models -SyncedAt ((Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'))
 }

@@ -1,1 +1,0 @@
-请阅读以下文档，帮我安装 TokenHub CLI：https://tokenhub-cli.tencentmaas.com/tokenhub-cli-skills/install.md

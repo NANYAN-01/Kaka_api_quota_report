@@ -1,0 +1,23 @@
+{
+  "ModelSet": [
+    {
+      "ModelId": "hunyuan-lite",
+      "DisplayName": "Hunyuan Lite",
+      "Brand": "混元",
+      "FreeTrialInfo": { "CapacitySize": 100, "Unit": "积分", "ValidityDays": 30 }
+    },
+    {
+      "ModelId": "deepseek-v3",
+      "Brand": "DeepSeek"
+    },
+    {
+      "ModelId": "old-exhausted",
+      "Brand": "混元"
+    },
+    {
+      "ModelId": "pre-offline",
+      "Brand": ""
+    }
+  ],
+  "TotalCount": 4
+}

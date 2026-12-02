@@ -5,7 +5,8 @@ description: 统一查询三家云平台的免费模型额度（阿里百炼/千
 
 # quota — 三渠道免费额度统一查询
 
-一次调用拿到三个平台的免费额度明细，字段统一、状态统一、可横向对比。
+一次调用拿到三个平台的免费额度明细：字段统一、单位统一、状态统一，可横向对比。
+CLI 版本 2.0.0，JSON 信封 `schema_version: 2`。
 
 ## 命令
 
@@ -17,26 +18,27 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 <co
 
 | 命令 | 用途 | 典型场景 |
 |---|---|---|
-| `summary` | 每渠道行数/状态分布/额度合计/最紧张模型 | **最常用**，一屏回答"我还有多少额度" |
+| `summary` | 每渠道行数/状态分布/按单位合计/最紧张模型 | **最常用**，一屏回答"我还有多少额度" |
 | `list` | 统一 Schema 的逐模型明细 | 要具体模型列表时 |
 | `channels` | CLI 是否安装、是否登录（纯只读） | 报错"查不了"时先跑这个定位 |
-| `help` | 自解释帮助 | — |
+| `export` | 筛选结果写 CSV（UTF-8 带 BOM） | 用户要表格/报表文件时 |
+| `version` | CLI 版本 + 快照 schema 版本 | 排障、确认行为 |
+| `help` | 自解释帮助（含渠道别名） | — |
 
 ## 选项
 
-- `--channel <c>`：`tencent` / `volcengine` / `bailian` / `all`（默认 `all`）。别名：`ark`→volcengine、`qianwen|qw`→bailian、`thcli|tc`→tencent
-- `--state <s>`：`claimable | active | exhausted | expired | unavailable`，逗号分隔可多选
-- `--limit <n>`：排序后取前 n 行
-- `--json`：输出 JSON 信封（**Agent 请始终带这个**）
-- `--offline`：读上次实时运行的快照 `report/quota_snapshot.json`（不联网，毫秒级）
-- `--out <path>`：把结果以 **UTF-8 无 BOM** 写入文件，stdout 只回显文件路径
+- `--channel <c>`：`bailian` / `tencent` / `volcengine` / `all`（默认 `all`）。别名：`qianwen|qw`→bailian、`thcli|tc`→tencent、`ark|volc`→volcengine
+- `--state <s>`：`claimable | active | exhausted | expired | unavailable`，逗号分隔
+- `--limit <n>`：排序后取前 n 行，仅 `list` / `export` 支持；`summary` 传了会退出 3
+- `--json`：输出 JSON 信封（**Agent 请始终带这个**）；`export` 不支持
+- `--offline`：读上次快照 `report/quota_snapshot.json`（毫秒级，遵守 `--channel`）
+- `--out <path>`：数据命令写 UTF-8 无 BOM 文件、stdout 只回路径；`export` 时为 CSV 目标
+- `--format <f>`：`export` 专用，只支持 `csv`
 
 ## 编码契约（PowerShell 消费者必读）
 
 CLI 的 stdout 字节流是 **UTF-8**。用 PowerShell 管道捕获时，父会话按自己的
 `[Console]::OutputEncoding` 解码（中文 Windows 默认 GBK），CJK 会变乱码、甚至吃掉引号导致 JSON 解析失败。
-
-三种安全用法（任选其一）：
 
 ```powershell
 # A. 最省心：--out 落盘，完全绕开控制台解码（推荐）
@@ -47,7 +49,7 @@ $j = [IO.File]::ReadAllText('report\last.json', [Text.Encoding]::UTF8) | Convert
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $j = (powershell -File quota.ps1 summary --json) -join "`n" | ConvertFrom-Json
 
-# C. 非 PowerShell（Node/Python/Agent 运行时）：直接读 stdout 原始字节按 UTF-8 解码即可，无此问题
+# C. 非 PowerShell（Node/Python/Agent 运行时）：直接按 UTF-8 解码 stdout，无此问题
 ```
 
 ## 退出码契约
@@ -59,44 +61,58 @@ $j = (powershell -File quota.ps1 summary --json) -join "`n" | ConvertFrom-Json
 | 2 | 无匹配数据 | 回答"没有符合该筛选的数据" |
 | 3 | 用法/运行时错误 | 检查参数或看 stderr |
 
-## JSON 信封
+## JSON 信封（schema 2）
 
 ```json
 {
-  "generated_at": "2026-11-28T11:53:05+08:00",
+  "schema_version": 2,
+  "generated_at": "2026-12-02T09:37:25+08:00",
   "offline": false,
   "channels": ["bailian", "tencent", "volcengine"],
-  "errors": [ { "channel": "volcengine", "stage": "auth",
-                "remedy": "arkcli auth login volc-sso", "message": "..." } ],
+  "covered": ["bailian", "tencent", "volcengine"],
+  "missing": [],
+  "stale": [],
+  "channel_meta": {
+    "tencent": { "fetched_at": "2026-12-02T09:37:25+08:00", "rows": 75, "age_hours": 0, "stale": false }
+  },
+  "errors": [],
   "item_count": 206,
-  "items": [ { "channel": "volcengine", "model_id": "doubao-seed-2-0-lite",
-               "display_name": "Doubao-Seed-2.0-lite", "vendor": "字节跳动",
-               "state": "active", "unit": "tokens",
-               "total": 500000, "used": 15638, "remaining": 484362,
-               "expire_at": "", "callable_id": "doubao-seed-2-0-lite-260428",
-               "synced_at": "2026-10-28T11:46:51+08:00" } ]
+  "items": [{
+    "channel": "volcengine", "model_id": "doubao-seed-2-0-lite",
+    "display_name": "Doubao-Seed-2.0-lite", "vendor": "ByteDance",
+    "state": "active", "unit": "tokens", "raw_unit": "tokens",
+    "total": 500000, "used": 15638, "remaining": 484362,
+    "expire_at": "", "reset_at": "",
+    "callable_id": "doubao-seed-2-0-lite-260428",
+    "synced_at": "2026-10-28T11:46:51+08:00"
+  }]
 }
 ```
 
+- `unit` 已归一（`tokens/images/characters/seconds/credits/requests`），`raw_unit` 是平台原文。
+- `vendor` 已归一为英文规范名；平台不报且无法推断时为 `Unknown`。
+- `expire_at` 是真实到期日；千问只给重置周期，放在 `reset_at`，不要当成到期日回答用户。
+- `--offline` 时看 `stale[]`（超过 24h）和 `missing[]`（快照从未抓过），必要时提醒用户重跑实时命令。
+
 `summary` 的信封把 `items` 换成 `summary[]`（每渠道 `states` 计数、`quota_by_unit` 合计、`claimable` 列表、`tightest` 前三紧张模型）。
 
-## state 统一口径
+## state 统一口径与优先级
 
-三平台原始状态词全部映射为 5 个标准状态：
-
-- `claimable` 有免费额度可领但**尚未领取**（腾讯 `FreeTrialAvailable && !FreeTrialClaimed`）
+- `claimable` 有免费额度可领但**尚未领取**
 - `active` 已生效、有剩余额度
 - `exhausted` 额度用尽
 - `expired` 已过有效期
 - `unavailable` 模型已下线/不可调用
 
 排序固定按紧迫度：claimable → active → exhausted → expired → unavailable。
+同时满足"用尽"和"不可调用"时归类为 `exhausted`（额度耗尽解释了停用原因）。
 
 ## 安全边界（重要）
 
-**本 CLI 纯只读**，只调用各平台的查询类命令（`thcli endpoint list` / `arkcli usage balance` / `qianwen models list`）。
+**本 CLI 纯只读**，只调用查询类命令（`thcli endpoint list` / `arkcli usage balance` / `qianwen models list`）。
 
-**绝不**代跑：领取免费额度、购买/续费套餐、创建或删除 API Key、启停接入点等写操作。需要写操作时，把原生命令文本输出给用户，让用户自己执行。
+**绝不**代跑：领取免费额度、购买/续费套餐、创建或删除 API Key、启停接入点等写操作。
+需要写操作时，把原生命令文本输出给用户，让用户自己执行。
 
 ## 典型调用
 
@@ -107,11 +123,14 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 sum
 # 只看腾讯可领取的
 powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 list --channel tencent --state claimable --json
 
-# PowerShell 下最稳的取数方式（--out 绕开控制台编码，stdout 只回路径）
-powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --json --out %TEMP%\quota_last.json
+# PowerShell 下最稳的取数方式（--out 绕开控制台编码）
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --json --out $env:TEMP\quota_last.json
 
 # 快速回答（不联网，读快照）
 powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --offline --json
+
+# 用户要 CSV
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 export --state active --out $env:TEMP\quota_active.csv
 
 # 排查为什么某渠道查不到
 powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 channels --json
@@ -120,5 +139,5 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 cha
 ## 依赖与失败处理
 
 - 三个底层 CLI 需在 PATH：`qianwen`、`thcli`、`arkcli`
-- 渠道级失败不会中断整体：`errors[]` 里给出 `stage`（auth/fetch/parse）和 `remedy`（可直接转告用户的修复命令）
-- 仅输出到 stdout 的是数据/JSON；诊断信息走 stderr，不会污染 JSON 解析
+- 渠道级失败不会中断整体：`errors[]` 给出 `stage`（auth/fetch/parse）和 `remedy`（可直接转告用户的修复命令），`channel` 一定是真实渠道名
+- 仅 stdout 输出数据/JSON；诊断走 stderr，不污染 JSON 解析
