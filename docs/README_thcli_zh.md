@@ -9,11 +9,11 @@
 
 | 文件 | 用途 |
 |------|------|
-| `run_thcli_report.bat` | 双击启动器（纯 ASCII，无编码问题） |
-| `thcli_quota_report.ps1` | 主脚本：认证检查、拉取数据、分类、生成 CSV |
-| `report/thcli_quota_report_YYYY-MM-DD.csv` | 报表（UTF-8 带 BOM，Excel 直接打开不乱码） |
-| `report/run.log` | 带时间戳的运行日志 |
-| `report/auth_login.log` / `auth_login.err.log` | 登录过程的输出捕获（仅登录时生成） |
+| `legacy/tencent/run_thcli_report.bat` | 双击启动器（纯 ASCII，无编码问题） |
+| `legacy/tencent/thcli_quota_report.ps1` | 主脚本：认证检查、拉取数据、分类、生成 CSV |
+| `legacy/tencent/report/thcli_quota_report_YYYY-MM-DD.csv` | 报表（UTF-8 带 BOM，Excel 直接打开不乱码） |
+| `legacy/tencent/report/run.log` | 带时间戳的运行日志 |
+| `legacy/tencent/report/auth_login.log` / `auth_login.err.log` | 登录过程的输出捕获（仅登录时生成） |
 
 ## 环境要求
 
@@ -24,7 +24,7 @@
 
 ## 使用方法
 
-**双击 `run_thcli_report.bat` 即可。**
+**双击 `legacy\tencent\run_thcli_report.bat` 即可。**
 
 - 凭证有效时：立即生成报表。
 - 凭证过期时：自动在浏览器打开授权页，确认后脚本继续
@@ -34,7 +34,7 @@
 也可以在终端手动运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\thcli_quota_report.ps1
+powershell -ExecutionPolicy Bypass -File .\legacy\tencent\thcli_quota_report.ps1
 ```
 
 ## 报表内容
@@ -72,7 +72,7 @@ offline 列表），完整数据以 CSV 为准。
   要领取请自己在终端执行 `thcli models free <模型ID>`（CLI 会二次确认）。
 - 若当日报表正被 Excel 占用，脚本会自动另存为带时间戳的文件
   （如 `thcli_quota_report_2026-09-30_120254.csv`）。
-- `report/` 目录已在 `.gitignore` 中，报表与日志不会入库。
+- `legacy/tencent/report/` 目录已在 `.gitignore` 中（`report/` 规则匹配任意层级），报表与日志不会入库。
 - 退出码：`0` 成功，`1` 登录失败，`2` 无免费额度数据，`3` 其他错误。
 - 脚本读取 thcli JSON 前会把控制台编码切为 UTF-8
   （PowerShell 5.1 直接解析会因中文字段乱码而失败，已内置处理）。
@@ -81,7 +81,7 @@ offline 列表），完整数据以 CSV 为准。
 
 | 现象 | 原因 / 处理 |
 |------|------|
-| 卡在 "Login required" 且浏览器没弹 | 脚本会在 3 秒内从 `report/auth_login.log` 提取授权链接自动打开；若仍未弹，打开该文件复制链接手动访问。若文件显示登录进程早退，错误原因就在里面 |
+| 卡在 "Login required" 且浏览器没弹 | 脚本会在 3 秒内从 `legacy/tencent/report/auth_login.log` 提取授权链接自动打开；若仍未弹，打开该文件复制链接手动访问。若文件显示登录进程早退，错误原因就在里面 |
 | 登录进程早退（控制台打印 "Login process exited unexpectedly"） | 按打印的日志尾部排查；常见是网络问题，重跑即可 |
 | 授权页打开后报 `ERR_CONNECTION_REFUSED` | 该次登录进程已失效（多为旧窗口超时被关）。**关掉旧窗口，重新双击 bat**，在新链接上授权（旧链接作废） |
 | 误弹过一次授权页但没来得及授权 | 链接已随进程失效，重新双击 bat 获取新链接 |

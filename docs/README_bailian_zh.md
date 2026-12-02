@@ -7,10 +7,10 @@
 
 | 文件 | 用途 |
 |------|------|
-| `run_report.bat` | 双击启动器（纯 ASCII，无编码问题） |
-| `quota_report.ps1` | 主脚本：认证检查、拉取数据、生成 CSV |
-| `report/quota_report_YYYY-MM-DD.csv` | 每日报表（UTF-8 带 BOM，Excel 直接打开不乱码） |
-| `report/run.log` | 带时间戳的运行日志 |
+| `legacy/bailian/run_bailian_report.bat` | 双击启动器（纯 ASCII，无编码问题） |
+| `legacy/bailian/quota_report.ps1` | 主脚本：认证检查、拉取数据、生成 CSV |
+| `legacy/bailian/report/quota_report_YYYY-MM-DD.csv` | 每日报表（UTF-8 带 BOM，Excel 直接打开不乱码） |
+| `legacy/bailian/report/run.log` | 带时间戳的运行日志 |
 
 ## 环境要求
 
@@ -21,10 +21,10 @@
 
 ## 使用方法
 
-**双击 `run_report.bat` 即可。**
+**双击 `legacy\bailian\run_bailian_report.bat` 即可。**
 
 生成成功后窗口自动关闭；失败时窗口会停留，方便查看错误
-（同样的错误信息始终记录在 `report/run.log` 中）。
+（同样的错误信息始终记录在 `legacy/bailian/report/run.log` 中）。
 
 - token 有效时：立即生成报表。
 - token 过期时：自动在浏览器打开授权页，请确认或扫码后脚本继续
@@ -34,7 +34,7 @@
 也可以在终端手动运行：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\quota_report.ps1
+powershell -ExecutionPolicy Bypass -File .\legacy\bailian\quota_report.ps1
 ```
 
 ## 报表内容

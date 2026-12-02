@@ -102,47 +102,51 @@ quota.ps1 channels --json
 
 ## 让 Agent 用上它
 
-说明书在 `skills/quota/SKILL.md`（含完整契约、schema、编码约定、安全边界），已注入以下 9 个 Agent skills 目录（与 thcli 同款位置，SHA256 校验一致）：
+说明书在 `skills/Kaka_api_quota_report/SKILL.md`（含完整契约、schema、编码约定、安全边界），已注入以下 9 个 Agent skills 目录（与 thcli 同款位置，SHA256 校验一致）：
 
 ```
-C:\Users\SHAN01\.agents\skills\quota\
-C:\Users\SHAN01\.claude\skills\quota\
-C:\Users\SHAN01\.cline\skills\quota\
-C:\Users\SHAN01\.codebuddy\skills\quota\
-C:\Users\SHAN01\.cursor\skills\quota\
-C:\Users\SHAN01\.kilo\skills\quota\
-C:\Users\SHAN01\.openclaw\skills\quota\
-C:\Users\SHAN01\.roo\skills\quota\
-C:\Users\SHAN01\.trae-cn\skills\quota\
+C:\Users\SHAN01\.agents\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.claude\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.cline\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.codebuddy\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.cursor\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.kilo\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.openclaw\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.roo\skills\Kaka_api_quota_report\
+C:\Users\SHAN01\.trae-cn\skills\Kaka_api_quota_report\
 ```
 
 更新 SKILL.md 后同步刷新（源文件改动不会自动传播）：
 
 ```powershell
-Get-ChildItem C:\Users\SHAN01\*\skills\quota -Directory -ErrorAction SilentlyContinue |
-  ForEach-Object { Copy-Item E:\Task\task09\skills\quota\SKILL.md (Join-Path $_.FullName 'SKILL.md') -Force }
+Get-ChildItem C:\Users\SHAN01\*\skills\Kaka_api_quota_report -Directory -ErrorAction SilentlyContinue |
+  ForEach-Object { Copy-Item E:\Task\task09\skills\Kaka_api_quota_report\SKILL.md (Join-Path $_.FullName 'SKILL.md') -Force }
 ```
 
 ## 文件结构
 
 ```
-quota.ps1                    入口（参数解析 + 分发）
+quota.ps1                    统一入口（参数解析 + 分发，固定在仓库根）
+run_quota.bat                双击启动器（透传参数，如 run_quota.bat summary --json）
 lib\common.ps1               公共层：编码修复、子进程双流捕获、统一 Schema、排序、日志
 lib\channel_bailian.ps1      千问/百炼
 lib\channel_tencent.ps1      腾讯 TokenHub
 lib\channel_volcengine.ps1   火山方舟
-skills\quota\SKILL.md         Agent 说明书
-run_quota.bat                双击启动器
-report\quota_snapshot.json   --offline 读取的快照（每次实时运行自动覆盖）
-report\quota_cli.log         运行日志
+skills\Kaka_api_quota_report\SKILL.md  Agent 说明书（已注入 9 个 Agent skills 目录）
+docs\                        本文件与其余全部文档、CLI 参考指南
+legacy\bailian\               千问单渠道报表（脚本未改动）
+legacy\tencent\               腾讯单渠道报表
+data\arkcli_quota\            火山渠道额度快照（json/csv/xlsx）
+report\quota_snapshot.json    --offline 读取的快照（实时运行自动按渠道合并）
+report\quota_cli.log          运行日志
 ```
 
 ## 与旧脚本的关系
 
-旧脚本**继续可用、未改动**：
+旧脚本**继续可用、内容未改动**（已移入 `legacy\`）：
 
-- `quota_report.ps1` + `run_bailian_report.bat`：千问专项，输出 CSV/xlsx
-- `thcli_quota_report.ps1` + `run_thcli_report.bat`：腾讯专项，三分类 CSV（含登录自修复）
+- `legacy/bailian/quota_report.ps1` + `run_bailian_report.bat`：千问专项，输出 CSV/xlsx
+- `legacy/tencent/thcli_quota_report.ps1` + `run_thcli_report.bat`：腾讯专项，三分类 CSV（含登录自修复）
 
 `quota.ps1` 是横向汇总入口；如果你要的是"带 Excel 报表落盘"，仍用旧脚本。
 
