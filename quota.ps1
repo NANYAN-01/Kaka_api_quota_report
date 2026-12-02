@@ -2,7 +2,7 @@
 # Help is generated from lib/registry.ps1, which is the only place that knows
 # the channel list, aliases and CLI names.
 
-$script:QuotaVersion = '2.0.0'
+$script:QuotaVersion = '2.0.1'
 $script:SchemaVersion = 2
 $script:QuotaRoot = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
@@ -388,7 +388,7 @@ function Get-QuotaHelpText {
     $lines += '  --json          print a JSON envelope instead of a table'
     $lines += '  --offline       read report/quota_snapshot.json from the last live run'
     $lines += '  --out <path>    data commands: write payload to a UTF-8 (no BOM) file;'
-    $lines += '                  export: CSV destination (default report/quota_export_<ts>.csv)'
+    $lines += '                  export: CSV destination (default report/quota_export.csv, overwritten)'
     $lines += '  --format <f>    export format; only csv is supported'
     $lines += ''
     $lines += 'SNAPSHOT'
@@ -570,7 +570,9 @@ switch ($opts.command) {
 
     $csvPath = $opts.out
     if (-not $csvPath) {
-        $csvPath = Join-Path (Get-QuotaReportDir) ("quota_export_{0}.csv" -f (Get-Date -Format 'yyyy-MM-dd_HHmmss'))
+        # Single fixed report file: every run overwrites the previous report
+        # instead of accumulating timestamped copies.
+        $csvPath = Join-Path (Get-QuotaReportDir) 'quota_export.csv'
     }
     $csvPath = [System.IO.Path]::GetFullPath($csvPath)
     $dir = Split-Path -Parent $csvPath
@@ -582,8 +584,8 @@ switch ($opts.command) {
         Move-Item -LiteralPath $tmp -Destination $csvPath -Force
     } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
         if (Test-Path $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
-        $csvPath = ($csvPath -replace '\.csv$', '') + '_' + (Get-Date -Format 'HHmmss') + '.csv'
-        $rows | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+        Write-QuotaError "cannot replace '$csvPath' (is it open in Excel?): $_"
+        exit 3
     } catch {
         if (Test-Path $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }
         Write-QuotaError "cannot write CSV '$csvPath': $_"

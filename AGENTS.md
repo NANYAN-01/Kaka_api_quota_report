@@ -18,7 +18,7 @@ powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 summary --json
 
 Exit codes for every command: `0` success · `1` channel failure (partial data + `errors[]`) · `2` no match · `3` usage error.
 
-Legacy reports (~60 s, regenerates today's CSV; bats contain `pause`, so pipe input):
+Legacy reports (~60 s, overwrite their single CSV; bats contain `pause`, so pipe input):
 
 ```powershell
 cmd /c "echo.| legacy\bailian\run_bailian_report.bat"
@@ -29,8 +29,9 @@ cmd /c "echo.| legacy\tencent\run_thcli_report.bat"
 
 - **Read-only tool.** Never execute claim/buy/write commands (`thcli models free`, `arkcli plan buy`, key create, endpoint start/stop). Print the command for the user to run themselves — this is a standing user requirement.
 - **`quota.ps1` stays at repo root.** `skills/Kaka_api_quota_report/SKILL.md` is injected into 9 agent skill dirs with the absolute path `E:\Task\task09\quota.ps1`; moving the script silently breaks all of them.
-- **Do not edit `legacy/**` script contents** (user requirement — `quota_report.ps1` must stay byte-identical). They resolve output via `$PSScriptRoot\report`, so moving one moves its reports into `legacy/<channel>/report/`; that is intended, and `.gitignore`'s `report/` rule matches at any depth.
+- **`legacy/**` is legacy.** Keep changes minimal and housekeeping-only (no schema/feature work). Legacy scripts must also write one fixed CSV and overwrite it — no dated or timestamped copies, and a locked file is a hard error. They resolve output via `$PSScriptRoot\report`, so moving one moves its report into `legacy/<channel>/report/`; `.gitignore`'s `report/` rule matches at any depth.
 - **`data/` is local-only and must never be committed.** It holds one-off snapshots and an xlsx whose notes contain a personal account name/id. The whole directory is gitignored; use `quota.ps1 export` for shareable output.
+- **CSV reports are single-file.** `export` writes `report/quota_export.csv` and atomically overwrites it on every successful run; do not reintroduce timestamped filenames or "save a copy" fallbacks (an open Excel lock is a hard error, exit 3).
 - Stay PowerShell 5.1-compatible: no ternary `? :`, no `&&`/`||` pipeline chaining.
 - Channel metadata lives **only** in `lib/registry.ps1`; unit/vendor/date normalization lives **only** in `lib/normalize.ps1`. Do not re-add per-adapter copies.
 

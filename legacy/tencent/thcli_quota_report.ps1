@@ -14,7 +14,7 @@ $ErrorActionPreference = 'Stop'
 $outDir = Join-Path $PSScriptRoot 'report'
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 
-$csvFile = Join-Path $outDir ("thcli_quota_report_{0}.csv" -f (Get-Date -Format 'yyyy-MM-dd'))
+$csvFile = Join-Path $outDir 'thcli_quota_report.csv'
 $logFile = Join-Path $outDir 'run.log'
 
 function Write-Log([string]$msg) {
@@ -262,16 +262,15 @@ try {
     $ordered += @($rows | Where-Object { $_.Category -eq 'active' }     | Sort-Object Used -Descending)
     $ordered += @($rows | Where-Object { $_.Category -eq 'claimed-offline' } | Sort-Object Used -Descending)
 
-    # Step 5: write CSV (UTF-8 with BOM, Excel friendly).
+    # Step 5: write CSV (UTF-8 with BOM, Excel friendly). A single fixed file
+    # is overwritten on every run; a locked file is an error, not a new copy.
     $csvPath = $csvFile
     try {
         $ordered | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
-    } catch [System.IO.IOException] {
-        $csvPath = $csvFile -replace '\.csv$', ('_{0}.csv' -f (Get-Date -Format 'HHmmss'))
-        $ordered | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
-    } catch [System.UnauthorizedAccessException] {
-        $csvPath = $csvFile -replace '\.csv$', ('_{0}.csv' -f (Get-Date -Format 'HHmmss'))
-        $ordered | Export-Csv -Path $csvPath -NoTypeInformation -Encoding UTF8
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        Write-Host "Error: cannot replace report CSV (is it open in Excel?): $_"
+        Write-Log "Error: cannot replace report CSV: $_"
+        exit 3
     }
 
     # Step 6: console summary.

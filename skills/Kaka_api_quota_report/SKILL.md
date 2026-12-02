@@ -6,7 +6,7 @@ description: 统一查询三家云平台的免费模型额度（阿里百炼/千
 # quota — 三渠道免费额度统一查询
 
 一次调用拿到三个平台的免费额度明细：字段统一、单位统一、状态统一，可横向对比。
-CLI 版本 2.0.0，JSON 信封 `schema_version: 2`。
+CLI 版本 2.0.1，JSON 信封 `schema_version: 2`。
 
 ## 命令
 
@@ -21,7 +21,7 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 <co
 | `summary` | 每渠道行数/状态分布/按单位合计/最紧张模型 | **最常用**，一屏回答"我还有多少额度" |
 | `list` | 统一 Schema 的逐模型明细 | 要具体模型列表时 |
 | `channels` | CLI 是否安装、是否登录（纯只读） | 报错"查不了"时先跑这个定位 |
-| `export` | 筛选结果写 CSV（UTF-8 带 BOM） | 用户要表格/报表文件时 |
+| `export` | 筛选结果写 CSV（UTF-8 带 BOM）；默认 `report\quota_export.csv`，每次覆盖只留最新一份 | 用户要表格/报表文件时 |
 | `version` | CLI 版本 + 快照 schema 版本 | 排障、确认行为 |
 | `help` | 自解释帮助（含渠道别名） | — |
 

@@ -4,7 +4,7 @@
 字段统一、单位统一、状态统一，既能给人看（表格），也能给 Agent 用（JSON + 退出码）。
 
 > 纯只读：不领取额度、不购买套餐、不改任何配置。需要写操作时只打印命令，由你自己执行。
-> 当前版本：CLI `2.0.0`，快照 `schema_version: 2`（`quota.ps1 version` 可查）。
+> 当前版本：CLI `2.0.1`，快照 `schema_version: 2`（`quota.ps1 version` 可查）。
 
 ## 快速开始
 
@@ -105,13 +105,15 @@ powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 export --state act
 ## 导出 CSV（替代旧脚本）
 
 ```powershell
-quota.ps1 export                                   # report\quota_export_YYYY-MM-DD_HHmmss.csv
+quota.ps1 export                                   # report\quota_export.csv（每次覆盖，只保留最新一份）
 quota.ps1 export --state active --channel tencent --out D:\tmp\tencent_active.csv
 ```
 
 列：`channel, model_id, display_name, vendor, state, unit, raw_unit, total, used, remaining,
 remaining_pct, expire_at, reset_at, callable_id, synced_at`。
-写文件用 UTF-8 **带 BOM**（Excel 友好）；`--out` 落 JSON 时是**无 BOM**。文件被占用时自动改名为带时间戳的副本。
+写文件用 UTF-8 **带 BOM**（Excel 友好）；`--out` 落 JSON 时是**无 BOM**。
+默认路径固定为 `report\quota_export.csv`，每次成功导出都会原子覆盖上一份，不再生成带时间戳的历史副本。
+文件正被 Excel 占用时直接报错退出 3，不会另存第二份。
 
 ## 退出码契约
 
@@ -146,13 +148,14 @@ tools\sync-skill.ps1         把 SKILL.md 同步/校验到所有 Agent skills �
 tests\run-tests.ps1          零依赖测试套件 + fixtures
 skills\Kaka_api_quota_report\SKILL.md  Agent 说明书
 docs\                        文档与 CLI 参考
-legacy\                      已冻结的单渠道旧脚本（内容不动）
+legacy\                      单渠道旧脚本（同样固定单文件覆盖，不再维护）
 report\                      生成产物（gitignored）
 ```
 
 ## 与旧脚本的关系
 
-`legacy/bailian`、`legacy/tencent` 是原始单渠道报表脚本，**保持字节不变、仍可使用，但不再维护**。
+`legacy/bailian`、`legacy/tencent` 是原始单渠道报表脚本，**仍可使用，且同样只保留一份固定 CSV
+（每次覆盖、文件被占用直接报错），但不再维护**。
 新需求（CSV 落盘、统一字段）请用 `quota.ps1 export`；旧脚本的说明见
 [`README_bailian_zh.md`](README_bailian_zh.md)、[`README_thcli_zh.md`](README_thcli_zh.md)。
 

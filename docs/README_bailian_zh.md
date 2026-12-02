@@ -1,9 +1,9 @@
 # 千问免费额度日报
 
-> **已冻结**：脚本内容保持字节不变，仅作历史参考，不再维护。新用法（统一 Schema、CSV 导出）见 [统一额度 CLI](README_quota_zh.md)。
+> **保留可用、不再维护**：输出已改为固定单文件 `report/quota_report.csv`，每次运行覆盖，不再生成日期副本。新用法（统一 Schema、全渠道 CSV）见 [统一额度 CLI](README_quota_zh.md)。
 
 一个小工具：通过 `qianwen` CLI 拉取千问模型列表，只保留**当前有效**（`valid`）
-免费额度的模型（与官网显示数量一致），每天生成一份 CSV 报表。
+免费额度的模型（与官网显示数量一致），每次运行覆盖同一份 CSV 报表。
 
 ## 文件说明
 
@@ -11,7 +11,7 @@
 |------|------|
 | `legacy/bailian/run_bailian_report.bat` | 双击启动器（纯 ASCII，无编码问题） |
 | `legacy/bailian/quota_report.ps1` | 主脚本：认证检查、拉取数据、生成 CSV |
-| `legacy/bailian/report/quota_report_YYYY-MM-DD.csv` | 每日报表（UTF-8 带 BOM，Excel 直接打开不乱码） |
+| `legacy/bailian/report/quota_report.csv` | 最新报表（UTF-8 带 BOM，每次覆盖；Excel 直接打开不乱码） |
 | `legacy/bailian/report/run.log` | 带时间戳的运行日志 |
 
 ## 环境要求
@@ -54,8 +54,8 @@ powershell -ExecutionPolicy Bypass -File .\legacy\bailian\quota_report.ps1
 
 ## 注意事项
 
-- 若当日报表正被 Excel 占用，脚本会自动另存为带时间戳的文件
-  （如 `quota_report_2026-09-30_120254.csv`）。
+- 若报表 CSV 正被 Excel 占用，脚本会报错退出（不会另存时间戳副本）；
+  关闭 Excel 后重跑即可覆盖同一份 `quota_report.csv`。
 - 所有文件名均使用纯英文（ASCII），避免 `cmd.exe` 和 PowerShell 的
   代码页/编码问题。
 - 退出码：`0` 成功，`1` 认证失败，`2` 无有效模型，`3` 未知错误。

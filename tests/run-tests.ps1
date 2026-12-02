@@ -191,6 +191,18 @@ $csvLines = @(Get-Content $csv -Encoding UTF8)
 Assert-Equal 2 $csvLines.Count 'e2e: export row count'
 Assert-True ($csvLines[0] -match 'raw_unit' -and $csvLines[0] -match 'reset_at') 'e2e: export header has v2 columns'
 
+# Default export path is a single fixed file that is overwritten, not dated.
+$csvDefault = Join-Path $tmp 'quota_export.csv'
+Assert-Equal 0 (Invoke-Cli @('export', '--channel', 'tencent', '--offline') $tmp) 'e2e: default export exit 0'
+Assert-True (Test-Path $csvDefault) 'e2e: default export writes quota_export.csv'
+$firstCount = @(Get-ChildItem $tmp -Filter 'quota_export*.csv').Count
+Assert-Equal 1 $firstCount 'e2e: first default export leaves one file'
+Assert-Equal 0 (Invoke-Cli @('export', '--channel', 'tencent', '--offline') $tmp) 'e2e: second default export exit 0'
+$secondCount = @(Get-ChildItem $tmp -Filter 'quota_export*.csv').Count
+Assert-Equal 1 $secondCount 'e2e: repeated export keeps exactly one file'
+$datedCount = @(Get-ChildItem $tmp -Filter 'quota_export_*.csv').Count
+Assert-Equal 0 $datedCount 'e2e: no timestamped export files'
+
 Assert-Equal 3 (Invoke-Cli @('summary', '--offline', '--limit', '3') $tmp) 'e2e: summary rejects --limit'
 Assert-Equal 3 (Invoke-Cli @('list', '--channel', 'nope', '--offline') $tmp) 'e2e: unknown channel exit 3'
 Assert-Equal 0 (Invoke-Cli @('version') $tmp) 'e2e: version exit 0'
@@ -238,6 +250,14 @@ $outMissing = Join-Path $tmpV1 'missing.json'
 Assert-Equal 2 (Invoke-Cli @('list', '--channel', 'volcengine', '--offline', '--json', '--out', $outMissing) $tmpV1) 'v1: missing channel exit 2'
 $jMissing = Read-JsonFile $outMissing
 Assert-Equal 'volcengine' ($jMissing.missing -join ',') 'v1: missing channel reported'
+
+# Legacy scripts follow the same single-file report rule.
+$legacyB = Get-Content (Join-Path $root 'legacy\bailian\quota_report.ps1') -Raw -Encoding UTF8
+$legacyT = Get-Content (Join-Path $root 'legacy\tencent\thcli_quota_report.ps1') -Raw -Encoding UTF8
+Assert-True ($legacyB.Contains("'quota_report.csv'")) 'legacy bailian: fixed csv name'
+Assert-True (-not $legacyB.Contains("strftime('%H%M%S')")) 'legacy bailian: no timestamped fallback'
+Assert-True ($legacyT.Contains("'thcli_quota_report.csv'")) 'legacy tencent: fixed csv name'
+Assert-True (-not $legacyT.Contains('HHmmss')) 'legacy tencent: no timestamped fallback'
 
 # -------------------------------------------------------------------- report
 Write-Output ''

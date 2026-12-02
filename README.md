@@ -26,7 +26,7 @@ Agent skill: [`skills/Kaka_api_quota_report/SKILL.md`](skills/Kaka_api_quota_rep
 | `list` | unified rows (default sort: urgency, then remaining ascending) |
 | `summary` | per-channel counts, totals per unit, claimable models, three tightest |
 | `channels` | CLI path, login state, remedy per channel |
-| `export` | filtered rows as CSV (UTF-8 with BOM, Excel-friendly) |
+| `export` | filtered rows as CSV (UTF-8 with BOM, Excel-friendly); default `report/quota_export.csv`, overwritten each run |
 | `help` / `version` | self-describing help / CLI + schema version |
 
 Options: `--channel` (`bailian|tencent|volcengine|all` plus aliases `qianwen/qw`,
@@ -106,15 +106,15 @@ skills\Kaka_api_quota_report\SKILL.md          agent contract
 tools\sync-skill.ps1          copy/verify the skill in every agent skills dir
 tests\run-tests.ps1           dependency-free suite + fixtures
 docs\                         guides (Chinese) and CLI reference links
-legacy\                       frozen single-channel scripts (see below)
+legacy\                       single-channel scripts (single-file CSV; see below)
 report\                       generated output (gitignored)
 ```
 
-## Legacy scripts (frozen)
+## Legacy scripts
 
 `legacy/bailian` and `legacy/tencent` are the original single-channel report
-scripts. They still work and are intentionally byte-identical; they are not
-maintained. Use `quota.ps1 export` for new work. Guides:
+scripts. They still work, keep a single fixed CSV per tool (overwritten each
+run) and are no longer developed. Use `quota.ps1 export` for new work. Guides:
 [`docs/README_bailian_zh.md`](docs/README_bailian_zh.md),
 [`docs/README_thcli_zh.md`](docs/README_thcli_zh.md).
 

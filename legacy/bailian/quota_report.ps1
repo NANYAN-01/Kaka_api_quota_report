@@ -1,15 +1,15 @@
 # quota_report.ps1
-# Daily free-quota report for QianWen models.
+# Free-quota report for QianWen models.
 # Pulls all models via qianwen CLI, keeps only models whose free-tier
-# status is "valid" (same count as the official website), and writes a
-# CSV report. If the token expired, opens the device-flow auth page
-# automatically and waits for browser confirmation.
+# status is "valid" (same count as the official website), and overwrites a
+# single CSV report (report/quota_report.csv). If the token expired, opens
+# the device-flow auth page automatically and waits for browser confirmation.
 $ErrorActionPreference = 'Stop'
 
 $outDir = Join-Path $PSScriptRoot 'report'
 if (-not (Test-Path $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
 
-$csvFile = Join-Path $outDir ("quota_report_{0}.csv" -f (Get-Date -Format 'yyyy-MM-dd'))
+$csvFile = Join-Path $outDir 'quota_report.csv'
 $logFile = Join-Path $outDir 'run.log'
 
 function Write-Log([string]$msg) {
@@ -165,13 +165,8 @@ try:
             w.writerow(['ModelID', 'Remaining', 'Total', 'UsedPct', 'ResetDate'])
             w.writerows(rows)
     except PermissionError:
-        import datetime
-        ts = datetime.datetime.now().strftime('%H%M%S')
-        csv_path = csv_path.replace('.csv', f'_{ts}.csv')
-        with open(csv_path, 'w', encoding='utf-8-sig', newline='') as f:
-            w = csv.writer(f)
-            w.writerow(['ModelID', 'Remaining', 'Total', 'UsedPct', 'ResetDate'])
-            w.writerows(rows)
+        print("Error: report CSV is open in Excel; close it and retry")
+        sys.exit(1)
 
     print(f"Done: {len(rows)} models, report: {csv_path}")
 

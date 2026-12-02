@@ -1,9 +1,9 @@
 # 腾讯 TokenHub 免费额度报表
 
-> **已冻结**：脚本内容保持字节不变，仅作历史参考，不再维护。新用法（统一 Schema、CSV 导出）见 [统一额度 CLI](README_quota_zh.md)。
+> **保留可用、不再维护**：输出已改为固定单文件 `report/thcli_quota_report.csv`，每次运行覆盖，不再生成日期副本。新用法（统一 Schema、全渠道 CSV）见 [统一额度 CLI](README_quota_zh.md)。
 
 一个小工具：通过 `thcli` CLI 拉取全部接入点与模型信息，把免费额度分成
-**可领取 / 已领取可用 / 已领取但模型下线** 三类，生成一份 CSV 报表。
+**可领取 / 已领取可用 / 已领取但模型下线** 三类，每次运行覆盖同一份 CSV 报表。
 
 纯只读——**不会替你领取任何额度**，也不会产生费用。
 
@@ -13,7 +13,7 @@
 |------|------|
 | `legacy/tencent/run_thcli_report.bat` | 双击启动器（纯 ASCII，无编码问题） |
 | `legacy/tencent/thcli_quota_report.ps1` | 主脚本：认证检查、拉取数据、分类、生成 CSV |
-| `legacy/tencent/report/thcli_quota_report_YYYY-MM-DD.csv` | 报表（UTF-8 带 BOM，Excel 直接打开不乱码） |
+| `legacy/tencent/report/thcli_quota_report.csv` | 最新报表（UTF-8 带 BOM，每次覆盖；Excel 直接打开不乱码） |
 | `legacy/tencent/report/run.log` | 带时间戳的运行日志 |
 | `legacy/tencent/report/auth_login.log` / `auth_login.err.log` | 登录过程的输出捕获（仅登录时生成） |
 
@@ -72,8 +72,8 @@ offline 列表），完整数据以 CSV 为准。
 
 - 本脚本**只读**：不调用 `models free`、不领取、不修改任何云端资源。
   要领取请自己在终端执行 `thcli models free <模型ID>`（CLI 会二次确认）。
-- 若当日报表正被 Excel 占用，脚本会自动另存为带时间戳的文件
-  （如 `thcli_quota_report_2026-09-30_120254.csv`）。
+- 若报表 CSV 正被 Excel 占用，脚本会报错退出（不会另存时间戳副本）；
+  关闭 Excel 后重跑即可覆盖同一份 `thcli_quota_report.csv`。
 - `legacy/tencent/report/` 目录已在 `.gitignore` 中（`report/` 规则匹配任意层级），报表与日志不会入库。
 - 退出码：`0` 成功，`1` 登录失败，`2` 无免费额度数据，`3` 其他错误。
 - 脚本读取 thcli JSON 前会把控制台编码切为 UTF-8
