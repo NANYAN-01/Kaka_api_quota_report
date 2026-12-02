@@ -168,8 +168,9 @@ powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill.ps1
 powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill.ps1 -VerifyOnly
 ```
 
-脚本自动扫描 `%USERPROFILE%\*\skills\Kaka_api_quota_report`，输出 `OK / UPDATED / DIFF / MISSING`
-和源文件 SHA256 校验结果。
+脚本自动扫描 `%USERPROFILE%\*\skills\Kaka_api_quota_report`（9 个 agent），并额外维护 QwenWork 自己的副本
+`%USERPROFILE%\.qwenworkcn\skills\kaka-api-quota-report`（QwenWork 只接受小写连字符名，脚本只改 frontmatter 的 `name`）。
+输出 `OK / UPDATED / DIFF / MISSING` 与逐文件内容校验结果。
 
 ## 排障
 

@@ -28,7 +28,7 @@ cmd /c "echo.| legacy\tencent\run_thcli_report.bat"
 ## Hard rules
 
 - **Read-only tool.** Never execute claim/buy/write commands (`thcli models free`, `arkcli plan buy`, key create, endpoint start/stop). Print the command for the user to run themselves — this is a standing user requirement.
-- **`quota.ps1` stays at repo root.** `skills/Kaka_api_quota_report/SKILL.md` is injected into 9 agent skill dirs with the absolute path `E:\Task\task09\quota.ps1`; moving the script silently breaks all of them.
+- **`quota.ps1` stays at repo root.** `skills/Kaka_api_quota_report/SKILL.md` is injected into 9 agent skill dirs plus QwenWork's own copy (`~\.qwenworkcn\skills\kaka-api-quota-report`, hyphenated because QwenWork rejects underscores), all with the absolute path `E:\Task\task09\quota.ps1`; moving the script silently breaks all of them.
 - **`legacy/**` is legacy.** Keep changes minimal and housekeeping-only (no schema/feature work). Legacy scripts must also write one fixed CSV and overwrite it — no dated or timestamped copies, and a locked file is a hard error. They resolve output via `$PSScriptRoot\report`, so moving one moves its report into `legacy/<channel>/report/`; `.gitignore`'s `report/` rule matches at any depth.
 - **`data/` is local-only and must never be committed.** It holds one-off snapshots and an xlsx whose notes contain a personal account name/id. The whole directory is gitignored; use `quota.ps1 export` for shareable output.
 - **CSV reports are single-file.** `export` writes `report/quota_export.csv` and atomically overwrites it on every successful run; do not reintroduce timestamped filenames or "save a copy" fallbacks (an open Excel lock is a hard error, exit 3).
@@ -48,7 +48,7 @@ cmd /c "echo.| legacy\tencent\run_thcli_report.bat"
 
 ## Skill sync
 
-Editing `skills/Kaka_api_quota_report/SKILL.md` does **not** propagate to the 9 injected copies. Run:
+Editing `skills/Kaka_api_quota_report/SKILL.md` does **not** propagate to the 10 injected copies (9 agents + QwenWork). Run:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -NoProfile -File tools\sync-skill.ps1            # copy
