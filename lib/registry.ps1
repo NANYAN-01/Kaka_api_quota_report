@@ -10,6 +10,7 @@ $script:QuotaChannels = @(
         cli     = 'qianwen'
         rows    = 'Get-BailianRows'
         auth    = 'Get-BailianAuthInfo'
+        login   = @('auth', 'login')
     },
     [pscustomobject]@{
         name    = 'tencent'
@@ -18,6 +19,7 @@ $script:QuotaChannels = @(
         cli     = 'thcli'
         rows    = 'Get-TencentRows'
         auth    = 'Get-TencentAuthInfo'
+        login   = @('auth', 'login')
     },
     [pscustomobject]@{
         name    = 'volcengine'
@@ -26,10 +28,21 @@ $script:QuotaChannels = @(
         cli     = 'arkcli'
         rows    = 'Get-VolcengineRows'
         auth    = 'Get-VolcengineAuthInfo'
+        login   = @('auth', 'login', 'volc-sso')
     }
 )
 
 function Get-QuotaChannelRegistry { return $script:QuotaChannels }
+
+# Human-readable form of a channel's interactive login command. Only the
+# double-click launcher executes this; the CLI itself just reports remedies.
+function Get-QuotaLoginCommandText($Entry) {
+    if (-not $Entry) { return '' }
+    $login = @()
+    if ($Entry.PSObject.Properties['login']) { $login = @($Entry.login) }
+    if ($login.Count -eq 0) { return '' }
+    return (@($Entry.cli) + $login) -join ' '
+}
 
 function Get-QuotaChannelNames {
     return @($script:QuotaChannels | ForEach-Object { $_.name })

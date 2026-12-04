@@ -24,6 +24,17 @@ jobs:
           }
           if ($bad -gt 0) { exit 1 }
 
+      - name: PSScriptAnalyzer (error severity)
+        shell: powershell
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -Severity Error)
+          if ($issues.Count -gt 0) {
+            $issues | ForEach-Object { Write-Host "$($_.ScriptName):$($_.Line) $($_.RuleName) $($_.Message)" }
+            exit 1
+          }
+
       - name: Run tests
         shell: powershell
         run: powershell -ExecutionPolicy Bypass -NoProfile -File tests\run-tests.ps1

@@ -1,5 +1,7 @@
 @echo off
-rem Thin wrapper: unified quota CLI (Agent-friendly entry point).
-rem Usage: run_quota.bat summary --json
-powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0quota.ps1" %*
+rem Double-click friendly launcher (pure ASCII, no encoding issues).
+rem No args -> export: writes report\quota_export.csv and prints a recap.
+rem Otherwise forwards all arguments to quota.ps1.
+rem Only when a credential is invalid does it open that channel's login window.
+powershell -ExecutionPolicy Bypass -NoProfile -File "%~dp0tools\run-interactive.ps1" %*
 exit /b %ERRORLEVEL%

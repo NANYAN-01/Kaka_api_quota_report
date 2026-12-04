@@ -43,16 +43,19 @@ function Get-VolcJson([string[]]$CliArgs) {
 
 function Get-VolcengineAuthInfo {
     if (-not (Test-VolcengineCli)) {
+        # stage=fetch, not auth: a missing CLI is fixed by installing it, and
+        # the launcher must not try to open a login window for it.
         return [pscustomobject]@{ ok = $false; detail = 'arkcli not found in PATH'
-            remedy = 'install @volcengine/ark-cli' }
+            remedy = 'install @volcengine/ark-cli'; stage = 'fetch' }
     }
     try {
         $null = Get-VolcJson @('usage', 'balance', '--type', 'free-quota', '--page-size', '1', '--format', 'json')
-        return [pscustomobject]@{ ok = $true; detail = 'authenticated'; remedy = '' }
+        return [pscustomobject]@{ ok = $true; detail = 'authenticated'; remedy = ''; stage = '' }
     } catch [QuotaChannelException] {
-        return [pscustomobject]@{ ok = $false; detail = $_.Exception.Message; remedy = $_.Exception.Remedy }
+        return [pscustomobject]@{ ok = $false; detail = $_.Exception.Message
+            remedy = $_.Exception.Remedy; stage = $_.Exception.Stage }
     } catch {
-        return [pscustomobject]@{ ok = $false; detail = "$_"; remedy = 'run: arkcli doctor' }
+        return [pscustomobject]@{ ok = $false; detail = "$_"; remedy = 'run: arkcli doctor'; stage = 'fetch' }
     }
 }
 

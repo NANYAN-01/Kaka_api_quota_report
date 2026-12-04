@@ -65,14 +65,16 @@ $script:VendorAliases = @{
 # empty today): infer from the model id prefix. Best-effort, never guessed
 # for unknown prefixes - those stay "Unknown".
 $script:VendorRules = @(
-    @{ Pattern = '^(qwen|tongyi|sambert|paraformer|funasr|cosyvoice|wanx|wan2|happyhorse)'; Vendor = 'Alibaba' },
+    @{ Pattern = '^(qwen|tongyi|sambert|paraformer|fun-?asr|cosyvoice|wanx|wan2|happyhorse)'; Vendor = 'Alibaba' },
     @{ Pattern = '^deepseek';    Vendor = 'DeepSeek' },
     @{ Pattern = '^(glm|chatglm)'; Vendor = 'Zhipu AI' },
     @{ Pattern = '^(kimi|moonshot)'; Vendor = 'Moonshot AI' },
     @{ Pattern = '^minimax';     Vendor = 'MiniMax' },
     @{ Pattern = '^(doubao|seed)'; Vendor = 'ByteDance' },
     @{ Pattern = '^hunyuan';     Vendor = 'Tencent Hunyuan' },
+    @{ Pattern = '^(yt-|youtu)'; Vendor = 'Tencent Youtu' },
     @{ Pattern = '^step';        Vendor = 'StepFun' },
+    @{ Pattern = '^mimo';        Vendor = 'Xiaomi' },
     @{ Pattern = '^ernie';       Vendor = 'Baidu' },
     @{ Pattern = '^llama';       Vendor = 'Meta' },
     @{ Pattern = '^mistral';     Vendor = 'Mistral AI' }
@@ -117,6 +119,12 @@ function ConvertTo-CurrentQuotaRow($Row) {
 
     if (-not $props['raw_unit']) {
         $Row | Add-Member -NotePropertyName raw_unit -NotePropertyValue ([string]$Row.unit) -Force
+    }
+    if (-not $props['unit']) {
+        # Rows that never carried a unit (or hand-edited snapshots) cannot be
+        # assigned one: setting a missing NoteProperty throws "找不到属性 unit"
+        # and used to kill the whole snapshot save.
+        $Row | Add-Member -NotePropertyName unit -NotePropertyValue '' -Force
     }
     if (-not $props['reset_at']) {
         $Row | Add-Member -NotePropertyName reset_at -NotePropertyValue '' -Force

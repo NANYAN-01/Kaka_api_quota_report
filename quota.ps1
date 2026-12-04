@@ -1,13 +1,18 @@
 # quota.ps1 - unified free-quota CLI across bailian / tencent / volcengine.
+# Entry point: argument parsing + command dispatch. Everything else lives in
+# lib/: registry (channel metadata), snapshot (state), report (output),
+# channel_* (fetch + pure row mapping).
+#
 # Help is generated from lib/registry.ps1, which is the only place that knows
 # the channel list, aliases and CLI names.
 
-$script:QuotaVersion = '2.0.1'
-$script:SchemaVersion = 2
+$script:QuotaVersion = '2.2.0'
 $script:QuotaRoot = $PSScriptRoot
 . (Join-Path $PSScriptRoot 'lib\common.ps1')
 . (Join-Path $PSScriptRoot 'lib\normalize.ps1')
 . (Join-Path $PSScriptRoot 'lib\registry.ps1')
+. (Join-Path $PSScriptRoot 'lib\snapshot.ps1')
+. (Join-Path $PSScriptRoot 'lib\report.ps1')
 . (Join-Path $PSScriptRoot 'lib\channel_bailian.ps1')
 . (Join-Path $PSScriptRoot 'lib\channel_tencent.ps1')
 . (Join-Path $PSScriptRoot 'lib\channel_volcengine.ps1')
@@ -15,18 +20,16 @@ Set-QuotaEncoding
 
 $script:AllChannels = Get-QuotaChannelNames
 $script:AllStates = Get-QuotaStates
-$script:StaleHours = 24
 
 # ---------------------------------------------------------------- arg parsing
 $opts = @{ command = ''; channel = 'all'; state = ''; json = $false; offline = $false
-           limit = 0; out = ''; format = 'csv' }
+           limit = 0; maxage = ''; out = '' }
 $valueOpts = @{ 'channel' = 'channel'; 'c' = 'channel'; 'state' = 'state'; 's' = 'state'
-                'limit' = 'limit'; 'out' = 'out'; 'o' = 'out'; 'format' = 'format' }
+                'limit' = 'limit'; 'max-age' = 'maxage'; 'out' = 'out'; 'o' = 'out' }
+$flagOpts = @('json', 'offline')
 
 for ($i = 0; $i -lt $args.Count; $i++) {
     $a = [string]$args[$i]
-    if ($a -eq '--json')    { $opts.json = $true; continue }
-    if ($a -eq '--offline') { $opts.offline = $true; continue }
     if ($a -eq '--help' -or $a -eq '-h') { $opts.command = 'help'; continue }
     if ($a -eq '--version' -or $a -eq '-v') { $opts.command = 'version'; continue }
 
@@ -42,8 +45,15 @@ for ($i = 0; $i -lt $args.Count; $i++) {
         $opts[$key] = $val
         continue
     }
-    if ($m.Success -and $m.Groups[1].Value.ToLower() -in @('json', 'offline')) {
-        $opts[$m.Groups[1].Value.ToLower()] = $true; continue
+    if ($m.Success -and $flagOpts -contains $m.Groups[1].Value.ToLower()) {
+        $key = $m.Groups[1].Value.ToLower()
+        $flag = $true
+        if ($m.Groups[2].Success) {
+            $raw = $m.Groups[2].Value.ToLowerInvariant()
+            if ($raw -eq 'false' -or $raw -eq '0' -or $raw -eq 'no') { $flag = $false }
+        }
+        $opts[$key] = $flag
+        continue
     }
     if (-not $opts.command) { $opts.command = $a.ToLower() }
     else { Write-QuotaError "unexpected argument: $a (try 'help')"; exit 3 }
@@ -100,14 +110,36 @@ if ($opts.command -eq 'export' -and $opts.json) {
     Write-QuotaError "--json is not supported by export (it writes a CSV file); drop --json"
     exit 3
 }
-if ($opts.command -eq 'export' -and $opts.format -ne 'csv') {
-    Write-QuotaError "unsupported export format '$($opts.format)' (only csv is available)"
-    exit 3
+
+# --max-age n: serve the snapshot instead of fetching live when every requested
+# channel was fetched within the last n minutes. The default comes from
+# QW_QUOTA_MAX_AGE_MIN; 0 (the default) means always fetch live.
+$maxAgeMin = 0
+$maxAgeExplicit = $false
+if ($opts.maxage) {
+    $maxAgeExplicit = $true
+    if (-not ([int]::TryParse($opts.maxage, [ref]$maxAgeMin)) -or $maxAgeMin -lt 0) {
+        Write-QuotaError "--max-age expects a non-negative integer (minutes), got '$($opts.maxage)'"
+        exit 3
+    }
+} elseif ($env:QW_QUOTA_MAX_AGE_MIN) {
+    $n = 0
+    if ([int]::TryParse($env:QW_QUOTA_MAX_AGE_MIN, [ref]$n) -and $n -gt 0) { $maxAgeMin = $n }
+}
+if ($maxAgeExplicit) {
+    if ($opts.offline) {
+        Write-QuotaError "--max-age cannot be combined with --offline (that already reads the snapshot)"
+        exit 3
+    }
+    if (@('list', 'summary', 'export') -notcontains $opts.command) {
+        Write-QuotaError "--max-age is not supported by '$($opts.command)'; use list, summary or export"
+        exit 3
+    }
 }
 
-$script:SnapshotPath = Join-Path (Get-QuotaReportDir) 'quota_snapshot.json'
+$script:SnapshotPath = Get-QuotaSnapshotPath
 
-# --------------------------------------------------------------- snapshot I/O
+# --------------------------------------------------------------- helpers
 function Get-QuotaChannelEntries([string[]]$Names) {
     $out = @()
     foreach ($n in $Names) {
@@ -117,238 +149,159 @@ function Get-QuotaChannelEntries([string[]]$Names) {
     return , @($out)
 }
 
-function Get-QuotaAgeHours([string]$Iso) {
-    if (-not $Iso) { return [double]::MaxValue }
+function Invoke-ChannelInline($Ch) {
+    # Fetch one channel in the current session (sequential path, and fallback
+    # when a runspace could not be started). Returns the same result shape as
+    # the runspace wrapper: @{ channel; ok; rows; stage; remedy; message }.
     try {
-        $dt = [DateTimeOffset]::Parse($Iso, [Globalization.CultureInfo]::InvariantCulture)
-        $h = ([DateTimeOffset]::UtcNow - $dt.ToUniversalTime()).TotalHours
-        if ($h -lt 0) { return 0 }
-        return $h
-    } catch { return [double]::MaxValue }
-}
-
-function Read-QuotaSnapshot {
-    # Supports snapshot schema 1 (no channel_meta) and 2. Schema 1 timestamps
-    # are approximated with generated_at, which is the best information it has.
-    $snap = $null
-    try { $snap = (Get-Content -Path $script:SnapshotPath -Raw -Encoding UTF8) | ConvertFrom-Json } catch {}
-    if (-not $snap) { return $null }
-
-    $meta = @{}
-    if ($snap.PSObject.Properties['channel_meta'] -and $snap.channel_meta) {
-        foreach ($p in $snap.channel_meta.PSObject.Properties) {
-            $meta[$p.Name] = @{
-                fetched_at = [string]$p.Value.fetched_at
-                rows       = $p.Value.rows
-            }
-        }
-    }
-    # Older runs could nest a whole channel's rows as one item (a bug that
-    # serialized arrays into the snapshot); flatten one level defensively.
-    $items = @()
-    foreach ($it in @($snap.items)) {
-        if ($it -is [System.Array]) { $items += @($it) } else { $items += $it }
-    }
-    foreach ($it in $items) {
-        if (-not $it.channel) { continue }
-        [void](ConvertTo-CurrentQuotaRow $it)
-        if (-not $meta.ContainsKey($it.channel)) {
-            $meta[$it.channel] = @{ fetched_at = [string]$snap.generated_at; rows = $null }
-        }
-    }
-    return [pscustomobject]@{ items = $items; meta = $meta; generated_at = [string]$snap.generated_at }
-}
-
-function Save-FetchedSnapshot([object[]]$NewRows, [string[]]$OkChannels) {
-    # Snapshot merges per channel: a live run for --channel volcengine must not
-    # wipe the cached bailian/tencent rows (otherwise --offline silently lies),
-    # and a channel whose auth failed keeps its last-known-good rows too.
-    try {
-        $oldRows = @()
-        $oldMeta = @{}
-        $prev = Read-QuotaSnapshot
-        if ($prev) {
-            $oldRows = @($prev.items | Where-Object { $OkChannels -notcontains $_.channel })
-            foreach ($k in $prev.meta.Keys) {
-                if ($OkChannels -notcontains $k) { $oldMeta[$k] = $prev.meta[$k] }
-            }
-        }
-        $all = @($oldRows) + @($NewRows)
-
-        $now = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-        $metaOut = [ordered]@{}
-        foreach ($k in $oldMeta.Keys) {
-            $metaOut[$k] = [pscustomobject][ordered]@{
-                fetched_at = $oldMeta[$k].fetched_at
-                rows       = $oldMeta[$k].rows
-            }
-        }
-        foreach ($c in @($OkChannels | Select-Object -Unique)) {
-            $metaOut[$c] = [pscustomobject][ordered]@{
-                fetched_at = $now
-                rows       = @($NewRows | Where-Object { $_.channel -eq $c }).Count
-            }
-        }
-
-        $covered = @($all | ForEach-Object { $_.channel } | Select-Object -Unique)
-        $env = [pscustomobject][ordered]@{
-            schema_version = $script:SchemaVersion
-            generated_at   = $now
-            offline        = $false
-            channels       = $covered
-            refreshed      = @($OkChannels | Select-Object -Unique)
-            channel_meta   = [pscustomobject]$metaOut
-            errors         = @()
-            item_count     = $all.Count
-            items          = @($all)
-        }
-        Write-QuotaTextFile -Path $script:SnapshotPath -Text ($env | ConvertTo-Json -Depth 8)
+        # Assign first, wrap second: the adapters return comma-wrapped arrays,
+        # and @( & fn ) would nest the whole array into ONE element.
+        $rws = & $Ch.rows
+        return [pscustomobject]@{ channel = $Ch.name; ok = $true; rows = @($rws)
+                                  stage = ''; remedy = ''; message = '' }
+    } catch [QuotaChannelException] {
+        return [pscustomobject]@{ channel = $Ch.name; ok = $false; rows = @()
+            stage = $_.Exception.Stage; remedy = $_.Exception.Remedy
+            message = $_.Exception.Message }
     } catch {
-        Write-QuotaLog "snapshot save failed: $_"
+        return [pscustomobject]@{ channel = $Ch.name; ok = $false; rows = @()
+            stage = 'run'; remedy = ''; message = "$_" }
     }
 }
 
-function Get-SnapshotChannelView([object[]]$Items, $Meta, [string[]]$Requested) {
-    # covered = requested channels present in the snapshot; stale = covered
-    # channels whose data is older than $script:StaleHours.
-    $covered = @()
-    $metaOut = [ordered]@{}
-    $stale = @()
-    foreach ($c in $Requested) {
-        $rows = @($Items | Where-Object { $_.channel -eq $c })
-        if ($rows.Count -eq 0 -and -not ($Meta.ContainsKey($c))) { continue }
-        if ($rows.Count -eq 0) { continue }
-        $covered += $c
-        $fetchedAt = ''
-        $rowCount = $rows.Count
-        if ($Meta.ContainsKey($c)) {
-            $fetchedAt = [string]$Meta[$c].fetched_at
-            if ($null -ne $Meta[$c].rows) { $rowCount = $Meta[$c].rows }
-        }
-        $age = Get-QuotaAgeHours $fetchedAt
-        $isStale = ($age -gt $script:StaleHours)
-        if ($isStale) { $stale += $c }
-        $metaOut[$c] = [pscustomobject][ordered]@{
-            fetched_at = $fetchedAt
-            rows       = $rowCount
-            age_hours  = $(if ($age -eq [double]::MaxValue) { $null } else { [math]::Round($age, 1) })
-            stale      = $isStale
-        }
-    }
-    $missing = @($Requested | Where-Object { $covered -notcontains $_ })
-    return [pscustomobject]@{ covered = @($covered); missing = @($missing); stale = @($stale); meta = [pscustomobject]$metaOut }
-}
-
-# ------------------------------------------------------------------- fetching
-function Get-ChannelFetch {
-    # Fetch all selected channels, collecting per-channel failures instead of
-    # dying on the first one (agents get partial data + structured errors).
+function New-QuotaFetchResult([object[]]$Results) {
+    # Turn per-channel results (inline or runspace, any order) into rows +
+    # errors + coverage view, collecting per-channel failures instead of dying
+    # on the first one (agents get partial data + structured errors).
     $rows = @()
     $errors = @()
     $ok = @()
-    foreach ($ch in (Get-QuotaChannelEntries $channels)) {
-        try {
-            $rows += & $ch.rows
-            $ok += $ch.name
-        } catch [QuotaChannelException] {
+    foreach ($r in @($Results)) {
+        if ($r.ok) {
+            $rows += @($r.rows)
+            $ok += [string]$r.channel
+        } else {
             $errors += [pscustomobject][ordered]@{
-                channel = $ch.name; stage = $_.Exception.Stage
-                remedy = $_.Exception.Remedy; message = $_.Exception.Message
+                channel = [string]$r.channel; stage = [string]$r.stage
+                remedy = [string]$r.remedy; message = [string]$r.message
             }
-            Write-QuotaLog "$($ch.name) $($_.Exception.Stage) failed: $($_.Exception.Message)"
-        } catch {
-            $errors += [pscustomobject][ordered]@{
-                channel = $ch.name; stage = 'run'; remedy = ''
-                message = "$_"
-            }
-            Write-QuotaLog "$($ch.name) run failed: $_"
+            Write-QuotaLog "$($r.channel) $($r.stage) failed: $($r.message)"
         }
     }
-    $view = [pscustomobject]@{ covered = @($ok); missing = @(); stale = @(); meta = [pscustomobject]@{} }
-    $metaOut = [ordered]@{}
     $now = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+    $meta = @{}
     foreach ($c in $ok) {
-        $metaOut[$c] = [pscustomobject][ordered]@{
-            fetched_at = $now
-            rows       = @($rows | Where-Object { $_.channel -eq $c }).Count
-            age_hours  = 0
-            stale      = $false
-        }
+        $meta[$c] = @{ fetched_at = $now; rows = @($rows | Where-Object { $_.channel -eq $c }).Count }
     }
-    $view.meta = [pscustomobject]$metaOut
-    $view.missing = @($channels | Where-Object { $ok -notcontains $_ })
+    $view = New-QuotaChannelView -Items $rows -Meta $meta -Requested $channels
     return [pscustomobject]@{ rows = @($rows); errors = @($errors); ok = @($ok); view = $view }
 }
 
-function Select-QuotaRows([object[]]$Rows) {
+function Get-ChannelFetch {
+    # 2+ channels are fetched concurrently, one runspace each: wall time
+    # becomes ~max(channels) instead of sum(channels). QW_QUOTA_PARALLEL=0
+    # restores the old sequential loop; a channel whose runspace cannot start
+    # falls back to an inline fetch, so no data is lost either way.
+    # Get-QuotaChannelEntries returns a comma-wrapped array (unrolling-proof),
+    # so enumerate it with foreach instead of @(): @() would keep the whole
+    # array as ONE element and the dispatch below would see a single "channel"
+    # whose name is all three.
+    $entries = @()
+    foreach ($e in (Get-QuotaChannelEntries $channels)) { $entries += $e }
+    $inline = @()
+    $results = @()
+    if ($entries.Count -ge 2 -and (Get-QuotaParallelEnabled)) {
+        $handles = @()
+        foreach ($ch in $entries) {
+            $h = $null
+            try {
+                $h = Start-QuotaRunspace -Root $script:QuotaRoot -FnName $ch.rows -ChannelName $ch.name
+            } catch {
+                Write-QuotaLog "$($ch.name): runspace start failed, fetching inline: $_"
+                $h = $null
+            }
+            if ($h) { $handles += $h } else { $inline += $ch }
+        }
+        if ($handles.Count -gt 0) {
+            # A channel can legitimately spend up to ~3 sequential CLI calls
+            # (fetch + catalog/auth probe), each allowed the full per-call
+            # timeout - the parallel budget must not be tighter than the
+            # sequential mode's legitimate worst case, or slow networks would
+            # fail in parallel and succeed with QW_QUOTA_PARALLEL=0.
+            $budget = (Get-QuotaProcessTimeoutSec) * 3 + 60
+            $results += @(Get-QuotaRunspaceResults -Handles $handles -TimeoutSec $budget)
+        }
+    } else {
+        $inline = $entries
+    }
+    foreach ($ch in $inline) { $results += (Invoke-ChannelInline $ch) }
+    return New-QuotaFetchResult $results
+}
+
+function Select-QuotaRows {
     # Channel filtering happens here for BOTH live and snapshot rows: --offline
     # used to return every cached channel regardless of --channel.
-    $out = @($Rows | Where-Object { $channels -contains $_.channel })
-    if ($states.Count -gt 0) {
-        $out = @($out | Where-Object { $states -contains $_.state })
+    param([object[]]$Rows, [string[]]$Channels, [string[]]$States, [int]$Limit = 0)
+    $out = @($Rows | Where-Object { $Channels -contains $_.channel })
+    if (@($States).Count -gt 0) {
+        $out = @($out | Where-Object { $States -contains $_.state })
     }
     $out = Sort-QuotaRows $out
-    if ($limit -gt 0 -and $out.Count -gt $limit) { $out = @($out | Select-Object -First $limit) }
+    if ($Limit -gt 0 -and $out.Count -gt $Limit) { $out = @($out | Select-Object -First $Limit) }
     return , @($out)
 }
 
+function Get-QuotaFreshSnapshotRows {
+    # --max-age: serve the snapshot only when it covers EVERY requested channel
+    # and each of them was fetched less than $maxAgeMin minutes ago. Anything
+    # else returns $null and the caller fetches live.
+    if (-not (Test-Path $script:SnapshotPath)) { return $null }
+    $snap = Read-QuotaSnapshot $script:SnapshotPath
+    if (-not $snap) { return $null }
+    foreach ($c in $channels) {
+        if (-not $snap.meta.ContainsKey($c)) { return $null }
+        $ageMin = (Get-QuotaAgeHours ([string]$snap.meta[$c].fetched_at)) * 60
+        if ($ageMin -ge $maxAgeMin) { return $null }
+    }
+    Write-QuotaLog "max-age cache hit: snapshot covers $($channels -join ',') within ${maxAgeMin}m"
+    $view = New-QuotaChannelView -Items $snap.items -Meta $snap.meta -Requested $channels
+    return [pscustomobject]@{ rows = @($snap.items); errors = @(); offline = $true; ok = @(); view = $view }
+}
+
 function Get-LoadedRows {
-    # Live fetch or snapshot read, returns rows + errors + coverage view.
+    # Live fetch, snapshot read or max-age cache hit; returns rows + errors +
+    # coverage view.
     if ($opts.offline) {
         if (-not (Test-Path $script:SnapshotPath)) {
             Write-QuotaError "no snapshot yet ($script:SnapshotPath) - run once without --offline"
             exit 3
         }
-        $snap = Read-QuotaSnapshot
+        $snap = Read-QuotaSnapshot $script:SnapshotPath
         if (-not $snap) {
             Write-QuotaError "snapshot is corrupt - run once without --offline to rebuild"
             exit 3
         }
-        $view = Get-SnapshotChannelView $snap.items $snap.meta $channels
+        $view = New-QuotaChannelView -Items $snap.items -Meta $snap.meta -Requested $channels
         return [pscustomobject]@{ rows = @($snap.items); errors = @(); offline = $true; ok = @(); view = $view }
+    }
+    if ($maxAgeMin -gt 0) {
+        $cached = Get-QuotaFreshSnapshotRows
+        if ($cached) { return $cached }
     }
     $f = Get-ChannelFetch
     return [pscustomobject]@{ rows = $f.rows; errors = $f.errors; ok = $f.ok; offline = $false; view = $f.view }
 }
 
-function New-Envelope([object[]]$Items, [object[]]$Errors, [bool]$Offline, $View) {
-    return [pscustomobject][ordered]@{
-        schema_version = $script:SchemaVersion
-        generated_at   = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-        offline        = $Offline
-        channels       = @($channels)
-        covered        = @($View.covered)
-        missing        = @($View.missing)
-        stale          = @($View.stale)
-        channel_meta   = $View.meta
-        filter         = [pscustomobject]@{ channel = $opts.channel; state = $(if ($states.Count) { $states } else { $null }); limit = $(if ($limit -gt 0) { $limit } else { $null }) }
-        errors         = @($Errors)
-        item_count     = @($Items).Count
-        items          = @($Items)
-    }
+function Save-QuotaRunSnapshot($Fetch) {
+    if ($Fetch.offline) { return }
+    if (@($Fetch.ok).Count -eq 0) { return }
+    Save-QuotaSnapshot -Path $script:SnapshotPath -NewRows @($Fetch.rows) -OkChannels @($Fetch.ok)
 }
 
 function Get-ExitCode([object[]]$Errors, [int]$ItemCount) {
     if (@($Errors).Count -gt 0) { return 1 }
     if ($ItemCount -eq 0) { return 2 }
     return 0
-}
-
-function Write-QuotaPayload([string]$Text) {
-    # PowerShell consumers that pipe our stdout decode it with THEIR
-    # [Console]::OutputEncoding (often GBK) and mangle CJK / lose quotes.
-    # --out bypasses that path entirely: exact UTF-8 bytes on disk.
-    if ($opts.out) {
-        try {
-            Write-QuotaTextFile -Path $opts.out -Text $Text
-        } catch {
-            Write-QuotaError "cannot write --out file '$($opts.out)': $_"
-            exit 3
-        }
-        Write-Output (Resolve-Path -Path $opts.out).Path
-        return
-    }
-    Write-Output $Text
 }
 
 function Write-ErrorsToStderr([object[]]$Errors) {
@@ -359,53 +312,17 @@ function Write-ErrorsToStderr([object[]]$Errors) {
     }
 }
 
-# ----------------------------------------------------------------------- help
-function Get-QuotaHelpText {
-    $lines = @()
-    $lines += 'quota - unified free-quota CLI'
-    $lines += ''
-    $lines += 'USAGE'
-    $lines += '  powershell -ExecutionPolicy Bypass -NoProfile -File quota.ps1 <command> [options]'
-    $lines += ''
-    $lines += 'COMMANDS'
-    $lines += '  list        unified quota rows for the selected channel(s)'
-    $lines += '  summary     per-channel counts, totals and the tightest remaining models'
-    $lines += '  channels    health check: CLI installed, logged in or not (read-only)'
-    $lines += '  export      write the filtered rows to a CSV file (UTF-8 with BOM)'
-    $lines += '  help        show this text'
-    $lines += '  version     print CLI and schema version'
-    $lines += ''
-    $lines += 'CHANNELS'
-    foreach ($ch in (Get-QuotaChannelRegistry)) {
-        $aliases = ($ch.aliases | Where-Object { $_ -ne $ch.name }) -join ', '
-        $lines += ("  {0,-11} {1,-32} CLI: {2}   aliases: {3}" -f $ch.name, $ch.label, $ch.cli, $aliases)
+function Get-QuotaFilter {
+    $stateOut = $null
+    if ($states.Count -gt 0) { $stateOut = @($states) }
+    $limitOut = $null
+    if ($limit -gt 0) { $limitOut = $limit }
+    $maxAgeOut = $null
+    if ($maxAgeMin -gt 0) { $maxAgeOut = $maxAgeMin }
+    return [pscustomobject][ordered]@{
+        channel = $opts.channel; state = $stateOut; limit = $limitOut
+        max_age_min = $maxAgeOut
     }
-    $lines += ''
-    $lines += 'OPTIONS'
-    $lines += '  --channel <c>   ' + ($script:AllChannels -join ' | ') + ' | all   (default: all)'
-    $lines += '  --state <s>     ' + ($script:AllStates -join ' | ') + '   (comma-separated)'
-    $lines += '  --limit <n>     only the first n rows after sorting (list/export only)'
-    $lines += '  --json          print a JSON envelope instead of a table'
-    $lines += '  --offline       read report/quota_snapshot.json from the last live run'
-    $lines += '  --out <path>    data commands: write payload to a UTF-8 (no BOM) file;'
-    $lines += '                  export: CSV destination (default report/quota_export.csv, overwritten)'
-    $lines += '  --format <f>    export format; only csv is supported'
-    $lines += ''
-    $lines += 'SNAPSHOT'
-    $lines += '  --offline honours --channel and reports per-channel age: envelope.stale[]'
-    $lines += "  lists channels older than $($script:StaleHours)h, envelope.missing[] lists requested"
-    $lines += '  channels the snapshot has never seen.'
-    $lines += ''
-    $lines += 'EXIT CODES'
-    $lines += '  0 success   1 channel failure (see errors)   2 no data   3 usage/runtime error'
-    $lines += ''
-    $lines += 'EXAMPLES'
-    $lines += '  quota.ps1 list --channel tencent --json'
-    $lines += '  quota.ps1 summary'
-    $lines += '  quota.ps1 list --state claimable'
-    $lines += '  quota.ps1 export --state active --out report\active.csv'
-    $lines += '  quota.ps1 channels --json'
-    return ($lines -join "`n")
 }
 
 # ------------------------------------------------------------------- commands
@@ -413,14 +330,21 @@ switch ($opts.command) {
 
 'list' {
     $f = Get-LoadedRows
-    $items = Select-QuotaRows $f.rows
-    $env = New-Envelope $items $f.errors $f.offline $f.view
+    $items = Select-QuotaRows -Rows $f.rows -Channels $channels -States $states -Limit $limit
+    $env = New-QuotaEnvelope -Items $items -Errors $f.errors -Offline $f.offline `
+        -View $f.view -Channels $channels -Filter (Get-QuotaFilter)
     if ($opts.json) { $payload = ConvertTo-QuotaJson $env }
     elseif ($items.Count -gt 0) { $payload = Format-QuotaRows $items }
-    else { $payload = "No quota rows matched (channel=$($opts.channel) state=$(if ($states.Count) { $states -join ',' } else { 'any'}))." }
-    Write-QuotaPayload $payload
+    else {
+        $stateText = 'any'
+        if ($states.Count) { $stateText = $states -join ',' }
+        $payload = "No quota rows matched (channel=$($opts.channel) state=$stateText)."
+    }
+    $ok = $true
+    Write-QuotaPayload -Text $payload -OutPath $opts.out -Ok ([ref]$ok)
+    if (-not $ok) { exit 3 }
     Write-ErrorsToStderr $f.errors
-    if (-not $f.offline -and @($f.ok).Count -gt 0) { Save-FetchedSnapshot @($f.rows) -OkChannels @($f.ok) }
+    Save-QuotaRunSnapshot $f
     $code = Get-ExitCode $f.errors $items.Count
     Write-QuotaLog "list channel=$($opts.channel) json=$($opts.json) offline=$($f.offline) items=$($items.Count) errors=$(@($f.errors).Count) exit=$code"
     exit $code
@@ -428,42 +352,10 @@ switch ($opts.command) {
 
 'summary' {
     $f = Get-LoadedRows
-    $items = Select-QuotaRows $f.rows
-    $byChannel = @()
-    foreach ($c in $channels) {
-        $crows = @($items | Where-Object { $_.channel -eq $c })
-        $statesAgg = [ordered]@{}
-        foreach ($s in $script:AllStates) {
-            $n = @($crows | Where-Object { $_.state -eq $s }).Count
-            $statesAgg[$s] = $n
-        }
-        # quota sums per unit (claimable rows hold no consumed quota yet)
-        $quotaUnits = @()
-        foreach ($g in (@($crows | Where-Object { $null -ne $_.remaining }) | Group-Object unit)) {
-            $t = ($g.Group | Measure-Object total -Sum).Sum
-            $u = ($g.Group | Measure-Object used -Sum).Sum
-            $r = ($g.Group | Measure-Object remaining -Sum).Sum
-            $quotaUnits += [pscustomobject]@{ unit = $g.Name; total = [long]$t; used = [long]$u; remaining = [long]$r }
-        }
-        $tightest = @($crows | Where-Object { $_.state -eq 'active' -and $null -ne $_.remaining } |
-            Sort-Object remaining | Select-Object -First 3 |
-            ForEach-Object {
-                $pct = 0
-                if ($_.total -gt 0) { $pct = [math]::Round($_.remaining / $_.total * 100, 1) }
-                [pscustomobject]@{ model_id = $_.model_id; remaining = $_.remaining; total = $_.total; unit = $_.unit; remaining_pct = $pct }
-            })
-        $claimable = @($crows | Where-Object { $_.state -eq 'claimable' } | ForEach-Object { $_.model_id })
-        $byChannel += [pscustomobject][ordered]@{
-            channel        = $c
-            row_count      = $crows.Count
-            states         = [pscustomobject]$statesAgg
-            quota_by_unit  = @($quotaUnits)
-            claimable      = @($claimable)
-            tightest       = @($tightest)
-        }
-    }
+    $items = Select-QuotaRows -Rows $f.rows -Channels $channels -States $states -Limit $limit
+    $summary = Get-QuotaSummaryData -Items $items -Channels $channels -States $script:AllStates
     $env = [pscustomobject][ordered]@{
-        schema_version = $script:SchemaVersion
+        schema_version = $script:QuotaSchemaVersion
         generated_at   = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
         offline        = $f.offline
         channels       = @($channels)
@@ -472,56 +364,79 @@ switch ($opts.command) {
         stale          = @($f.view.stale)
         channel_meta   = $f.view.meta
         errors         = @($f.errors)
-        summary        = @($byChannel)
+        summary        = @($summary)
     }
     if ($opts.json) { $payload = ConvertTo-QuotaJson $env }
-    else {
-        $lines = @()
-        foreach ($s in $byChannel) {
-            $lines += "=== $($s.channel) ==="
-            $lines += "  rows: $($s.row_count)   claimable: $($s.claimable.Count)   active: $($s.states.active)   exhausted: $($s.states.exhausted)   expired: $($s.states.expired)   unavailable: $($s.states.unavailable)"
-            foreach ($u in $s.quota_by_unit) {
-                $lines += "  quota[$($u.unit)]: used $($u.used) / total $($u.total) (remaining $($u.remaining))"
-            }
-            if ($s.claimable.Count -gt 0) { $lines += "  claimable: $($s.claimable -join ', ')" }
-            if ($s.tightest.Count -gt 0) {
-                $tt = ($s.tightest | ForEach-Object { "$($_.model_id) ($($_.remaining)/$($_.total) $($_.remaining_pct)%)" }) -join '; '
-                $lines += "  tightest: $tt"
-            }
-            if ($f.view.stale -contains $s.channel) { $lines += '  WARNING: snapshot for this channel is stale' }
-            $lines += ''
-        }
-        if (@($f.view.missing).Count -gt 0) { $lines += "missing channels: $($f.view.missing -join ', ')" }
-        $payload = $lines -join "`n"
-    }
-    Write-QuotaPayload $payload
+    else { $payload = Format-QuotaSummaryText -Summary $summary -View $f.view -Channels $channels }
+    $ok = $true
+    Write-QuotaPayload -Text $payload -OutPath $opts.out -Ok ([ref]$ok)
+    if (-not $ok) { exit 3 }
     Write-ErrorsToStderr $f.errors
     $code = Get-ExitCode $f.errors $items.Count
-    if (-not $f.offline -and @($f.ok).Count -gt 0) { Save-FetchedSnapshot @($f.rows) -OkChannels @($f.ok) }
+    Save-QuotaRunSnapshot $f
     Write-QuotaLog "summary channel=$($opts.channel) json=$($opts.json) exit=$code"
     exit $code
 }
 
 'channels' {
+    # Health check. One broken channel must not hide the others: every auth
+    # probe is contained, and failures are mirrored into errors[] so an agent
+    # reading the exit-1 contract gets a cause, not an empty array.
     $infos = @()
+    $errors = @()
     foreach ($ch in (Get-QuotaChannelEntries $channels)) {
-        $info = & $ch.auth
+        $info = $null
+        try {
+            $info = & $ch.auth
+        } catch [QuotaChannelException] {
+            $info = [pscustomobject]@{
+                ok = $false; detail = $_.Exception.Message
+                remedy = $_.Exception.Remedy; stage = $_.Exception.Stage
+            }
+        } catch {
+            $info = [pscustomobject]@{
+                ok = $false; detail = "$($_.Exception.Message)"
+                remedy = (Get-QuotaLoginCommandText $ch); stage = 'auth'
+            }
+        }
+        if (-not $info) {
+            $info = [pscustomobject]@{ ok = $false; detail = 'no status returned'; remedy = ''; stage = 'auth' }
+        }
+
+        # stage stays '' for healthy channels (it describes failures only); a
+        # broken probe defaults to 'auth' unless the adapter classified it
+        # more precisely (fetch/parse/timeout).
+        $stage = ''
+        if ($info.ok -ne $true) {
+            $stage = 'auth'
+            if ($info.PSObject.Properties['stage'] -and $info.stage) { $stage = [string]$info.stage }
+        }
         $cliPath = (Get-Command $ch.cli -ErrorAction SilentlyContinue).Source
+        # stage is part of the JSON contract: the interactive launcher only
+        # pops a login window for stage=auth, never for a transient fetch
+        # failure that re-login would not fix.
         $infos += [pscustomobject][ordered]@{
             channel  = $ch.name
             cli      = $ch.cli
             cli_path = $cliPath
-            ok       = $info.ok
+            ok       = ($info.ok -eq $true)
             detail   = $info.detail
             remedy   = $info.remedy
+            stage    = $stage
+        }
+        if ($info.ok -ne $true) {
+            $errors += [pscustomobject][ordered]@{
+                channel = $ch.name; stage = $stage
+                remedy = [string]$info.remedy; message = [string]$info.detail
+            }
         }
     }
     $bad = @($infos | Where-Object { -not $_.ok }).Count
     if ($opts.json) {
         $payload = ConvertTo-QuotaJson ([pscustomobject][ordered]@{
-            schema_version = $script:SchemaVersion
+            schema_version = $script:QuotaSchemaVersion
             generated_at   = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
-            errors         = @()
+            errors         = @($errors)
             channels       = @($infos)
         })
     } else {
@@ -529,44 +444,24 @@ switch ($opts.command) {
             @{ n = 'DETAIL'; e = { $_.detail } }, @{ n = 'REMEDY'; e = { $_.remedy } } |
             Format-Table -AutoSize | Out-String -Width 240).TrimEnd()
     }
-    Write-QuotaPayload $payload
+    $ok = $true
+    Write-QuotaPayload -Text $payload -OutPath $opts.out -Ok ([ref]$ok)
+    if (-not $ok) { exit 3 }
+    Write-ErrorsToStderr $errors
     if ($bad -gt 0) { exit 1 }
     exit 0
 }
 
 'export' {
     $f = Get-LoadedRows
-    $items = Select-QuotaRows $f.rows
+    $items = Select-QuotaRows -Rows $f.rows -Channels $channels -States $states -Limit $limit
     if ($items.Count -eq 0) {
         Write-QuotaError "no quota rows matched (channel=$($opts.channel))"
         Write-ErrorsToStderr $f.errors
         exit (Get-ExitCode $f.errors 0)
     }
 
-    $rows = @()
-    foreach ($r in $items) {
-        $pct = $null
-        if ($null -ne $r.total -and $r.total -gt 0 -and $null -ne $r.remaining) {
-            $pct = [math]::Round([double]$r.remaining / [double]$r.total * 100, 1)
-        }
-        $rows += [pscustomobject][ordered]@{
-            channel       = $r.channel
-            model_id      = $r.model_id
-            display_name  = $r.display_name
-            vendor        = $r.vendor
-            state         = $r.state
-            unit          = $r.unit
-            raw_unit      = $r.raw_unit
-            total         = $r.total
-            used          = $r.used
-            remaining     = $r.remaining
-            remaining_pct = $pct
-            expire_at     = $r.expire_at
-            reset_at      = $r.reset_at
-            callable_id   = $r.callable_id
-            synced_at     = $r.synced_at
-        }
-    }
+    $rows = ConvertTo-QuotaCsvRows $items
 
     $csvPath = $opts.out
     if (-not $csvPath) {
@@ -594,19 +489,23 @@ switch ($opts.command) {
 
     Write-Output $csvPath
     Write-ErrorsToStderr $f.errors
-    if (-not $f.offline -and @($f.ok).Count -gt 0) { Save-FetchedSnapshot @($f.rows) -OkChannels @($f.ok) }
+    Save-QuotaRunSnapshot $f
     $code = Get-ExitCode $f.errors $items.Count
     Write-QuotaLog "export channel=$($opts.channel) rows=$($items.Count) path=$csvPath errors=$(@($f.errors).Count) exit=$code"
     exit $code
 }
 
 'version' {
-    Write-Output "quota $($script:QuotaVersion) (snapshot schema $($script:SchemaVersion))"
+    Write-Output "quota $($script:QuotaVersion) (snapshot schema $($script:QuotaSchemaVersion))"
     exit 0
 }
 
 'help' {
-    Write-QuotaPayload (Get-QuotaHelpText)
+    $text = Get-QuotaHelpText -Registry (Get-QuotaChannelRegistry) -ChannelNames $script:AllChannels `
+        -States $script:AllStates -StaleHours (Get-QuotaStaleHours)
+    $ok = $true
+    Write-QuotaPayload -Text $text -OutPath $opts.out -Ok ([ref]$ok)
+    if (-not $ok) { exit 3 }
     exit 0
 }
 

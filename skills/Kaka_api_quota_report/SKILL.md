@@ -6,7 +6,8 @@ description: 统一查询三家云平台的免费模型额度（阿里百炼/千
 # quota — 三渠道免费额度统一查询
 
 一次调用拿到三个平台的免费额度明细：字段统一、单位统一、状态统一，可横向对比。
-CLI 版本 2.0.1，JSON 信封 `schema_version: 2`。
+CLI 版本 2.2.0，JSON 信封 `schema_version: 2`。三渠道默认**并行**抓取；
+配合 `--max-age` 可让重复查询走快照缓存（约 1 秒）。
 
 ## 命令
 
@@ -18,7 +19,7 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 <co
 
 | 命令 | 用途 | 典型场景 |
 |---|---|---|
-| `summary` | 每渠道行数/状态分布/按单位合计/最紧张模型 | **最常用**，一屏回答"我还有多少额度" |
+| `summary` | 每渠道行数/状态分布/按单位合计/最紧张模型（按剩余**占比**升序） | **最常用**，一屏回答"我还有多少额度" |
 | `list` | 统一 Schema 的逐模型明细 | 要具体模型列表时 |
 | `channels` | CLI 是否安装、是否登录（纯只读） | 报错"查不了"时先跑这个定位 |
 | `export` | 筛选结果写 CSV（UTF-8 带 BOM）；默认 `report\quota_export.csv`，每次覆盖只留最新一份 | 用户要表格/报表文件时 |
@@ -32,8 +33,12 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 <co
 - `--limit <n>`：排序后取前 n 行，仅 `list` / `export` 支持；`summary` 传了会退出 3
 - `--json`：输出 JSON 信封（**Agent 请始终带这个**）；`export` 不支持
 - `--offline`：读上次快照 `report/quota_snapshot.json`（毫秒级，遵守 `--channel`）
+- `--max-age <n>`：所有请求渠道的快照都不超过 n 分钟 → 直接读快照（信封 `offline=true`），否则实时抓取。适合"刚查过又想再查"的场景；仅 `list`/`summary`/`export`，与 `--offline` 互斥
 - `--out <path>`：数据命令写 UTF-8 无 BOM 文件、stdout 只回路径；`export` 时为 CSV 目标
-- `--format <f>`：`export` 专用，只支持 `csv`
+
+调优用环境变量，不影响契约：`QW_QUOTA_TIMEOUT_SEC`（单次 CLI 硬超时，默认 180 秒）、
+`QW_QUOTA_STALE_HOURS`（快照过期阈值，默认 24）、`QW_QUOTA_MAX_AGE_MIN`（`--max-age` 默认值）、
+`QW_QUOTA_PARALLEL`（设 `0` 串行抓取渠道，默认并行）、`QW_QUOTA_REPORT_DIR`（重定向输出）。
 
 ## 编码契约（PowerShell 消费者必读）
 
@@ -60,6 +65,12 @@ $j = (powershell -File quota.ps1 summary --json) -join "`n" | ConvertFrom-Json
 | 1 | 有渠道失败（部分数据 + `errors[]`） | 读 `errors[].remedy`，把修复命令转告用户，不要自动执行 |
 | 2 | 无匹配数据 | 回答"没有符合该筛选的数据" |
 | 3 | 用法/运行时错误 | 检查参数或看 stderr |
+
+`errors[].stage` 取值：`auth`（凭证失效，需用户登录）、`fetch`（命令失败，含网络抖动、
+千问在线复核失败等临时问题——**不要**据此让用户重新登录）、
+`parse`（输出不是预期 JSON）、`timeout`（CLI 卡住，已被超时清理）。
+`channels` 命令同样填充 `errors[]`，且单个渠道失败不会中断其余渠道的探测；
+其 `channels[]` 每项也带 `stage` 字段，只有 `stage=auth` 才代表真的需要登录。
 
 ## JSON 信封（schema 2）
 
@@ -89,7 +100,8 @@ $j = (powershell -File quota.ps1 summary --json) -join "`n" | ConvertFrom-Json
 }
 ```
 
-- `unit` 已归一（`tokens/images/characters/seconds/credits/requests`），`raw_unit` 是平台原文。
+- `unit` 已归一（`tokens/images/characters/seconds/credits/requests`），`raw_unit` 是平台原文；
+  平台不报单位时 `unit` 为空，`summary` 里归入 `(unknown)` 桶。
 - `vendor` 已归一为英文规范名；平台不报且无法推断时为 `Unknown`。
 - `expire_at` 是真实到期日；千问只给重置周期，放在 `reset_at`，不要当成到期日回答用户。
 - `--offline` 时看 `stale[]`（超过 24h）和 `missing[]`（快照从未抓过），必要时提醒用户重跑实时命令。
@@ -128,6 +140,9 @@ powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 sum
 
 # 快速回答（不联网，读快照）
 powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --offline --json
+
+# 快速回答但保证新鲜度（快照 10 分钟内直接用，否则实时抓）
+powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 summary --max-age 10 --json
 
 # 用户要 CSV
 powershell -ExecutionPolicy Bypass -NoProfile -File E:\Task\task09\quota.ps1 export --state active --out $env:TEMP\quota_active.csv

@@ -7,23 +7,48 @@ function Test-TencentCli {
 }
 
 function Get-TencentAuthInfo {
+    # definitive is always $true here: the answer comes from an exit code, not
+    # from parsing a payload, so it can safely drive a "log in again" prompt.
+    # (The interactive launcher additionally re-probes before popping a login
+    # window, because `thcli auth status` can fail transiently.)
     if (-not (Test-TencentCli)) {
-        return [pscustomobject]@{ ok = $false; detail = 'thcli not found in PATH'
+        # stage=fetch, not auth: a missing CLI is fixed by installing it, and
+        # the launcher must not try to open a login window for it.
+        return [pscustomobject]@{ ok = $false; definitive = $true; stage = 'fetch'
+            detail = 'thcli not found in PATH'
             remedy = 'npm i -g tencent-tokenhub-cli' }
     }
     $r = Invoke-Native 'thcli' @('auth', 'status') -Channel 'tencent'
     if ($r.ExitCode -eq 0) {
-        return [pscustomobject]@{ ok = $true; detail = 'logged in'; remedy = '' }
+        return [pscustomobject]@{ ok = $true; definitive = $true; stage = ''
+            detail = 'logged in'; remedy = '' }
     }
-    return [pscustomobject]@{ ok = $false; detail = 'credential expired or not logged in'
-        remedy = 'thcli auth login' }
+    # Keep the CLI's own output as evidence: a bare "not logged in" hides
+    # whether the credential really expired or the status call just could
+    # not reach the server.
+    $detail = 'credential expired or not logged in'
+    $snippet = (("$($r.Error) $($r.Output)").Trim() -replace '\s+', ' ')
+    if ($snippet.Length -gt 160) { $snippet = $snippet.Substring(0, 160) }
+    if ($snippet) { $detail = "$detail ($snippet)" }
+    return [pscustomobject]@{ ok = $false; definitive = $true; stage = 'auth'
+        detail = $detail; remedy = 'thcli auth login' }
 }
 
 # Page through a thcli list command until all items are collected.
+# Hard page cap: if the API ever ignores --offset, the old loop kept appending
+# page 1 forever; better to fail loudly than to hang on a growing array.
+$script:TencentMaxPages = 50
+
 function Get-TencentPages([string[]]$BaseArgs, [string]$SetProperty) {
     $all = @()
     $offset = 0
+    $pages = 0
     while ($true) {
+        $pages++
+        if ($pages -gt $script:TencentMaxPages) {
+            throw [QuotaChannelException]::new('tencent', 'fetch', 'run: thcli doctor',
+                "thcli $($BaseArgs -join ' ') did not finish after $($script:TencentMaxPages) pages (pagination not advancing?)")
+        }
         $r = Invoke-Native 'thcli' ($BaseArgs + @('--json', '--limit', '100', '--offset', "$offset")) -Channel 'tencent'
         if ($r.ExitCode -ne 0) {
             throw [QuotaChannelException]::new('tencent', 'fetch', 'run: thcli doctor',
@@ -121,12 +146,18 @@ function ConvertTo-TencentRows([object[]]$Endpoints, [object[]]$Models, [string]
 }
 
 function Get-TencentRows {
-    $auth = Get-TencentAuthInfo
-    if (-not $auth.ok) {
-        throw [QuotaChannelException]::new('tencent', 'auth', $auth.remedy, $auth.detail)
+    # Fetch first, probe auth only when the fetch fails (same rule as bailian:
+    # one child process on the happy path, precise staging on the sad one).
+    try {
+        $endpoints = Get-TencentPages @('endpoint', 'list') 'ModelEndpointSet'
+        $models    = Get-TencentPages @('models', 'list')   'ModelSet'
+    } catch [QuotaChannelException] {
+        if ($_.Exception.Stage -ne 'fetch') { throw }
+        $auth = Get-TencentAuthInfo
+        if (-not $auth.ok -and ($auth.definitive -ne $false)) {
+            throw [QuotaChannelException]::new('tencent', 'auth', $auth.remedy, $auth.detail)
+        }
+        throw
     }
-
-    $endpoints = Get-TencentPages @('endpoint', 'list') 'ModelEndpointSet'
-    $models    = Get-TencentPages @('models', 'list')   'ModelSet'
     return ConvertTo-TencentRows $endpoints $models -SyncedAt ((Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz'))
 }
